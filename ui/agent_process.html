@@ -1,0 +1,661 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pm-agent Process</title>
+<style>
+/* Layout: a projector page. Summary strip on top, the process map (three rows, read like a snake) beside a
+   detail panel, replay controls under the map. One high-contrast light theme on purpose: projectors wash out dark. */
+:root {
+  --ground: #ffffff; --panel: #f4f5f7; --ink: #111827; --muted: #4b5563; --rule: #c9ced6;
+  --data: #4b5563; --data-t: #eef0f3;
+  --detect: #1d4ed8; --detect-t: #e3ebfd;
+  --rca: #6d28d9; --rca-t: #efe7fd;
+  --know: #0f766e; --know-t: #ddf3f0;
+  --change: #15803d; --change-t: #def4e5;
+  --verify: #9d174d; --verify-t: #fbe4ee;
+  --report: #374151; --report-t: #e9ebee;
+  --gate: #c2410c; --gate-t: #ffedd5;
+  --ok: #166534; --ok-t: #dcfce7; --bad: #991b1b; --bad-t: #fee2e2; --warn: #92400e; --warn-t: #fef3c7;
+  --font: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 17px/1.5 var(--font); padding: 0 20px 40px; }
+.wrap { max-width: 1680px; margin: 0 auto; display: grid; gap: 16px; }
+h1 { font-size: 1.9rem; margin: 0; line-height: 1.15; }
+h2 { font-size: 1.25rem; margin: 0; }
+h3 { font-size: 1.05rem; margin: 0; }
+p { margin: 0; }
+.muted { color: var(--muted); }
+.mono { font-family: var(--mono); font-size: 0.92em; }
+button, select { font: 600 1rem var(--font); color: var(--ink); background: #fff; border: 2px solid var(--ink); border-radius: 6px; padding: 8px 14px; min-height: 44px; cursor: pointer; }
+button:hover { background: var(--panel); }
+button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+button:focus-visible, select:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 4px solid var(--gate); outline-offset: 2px; }
+button:disabled { opacity: 0.45; cursor: default; }
+
+header.top { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; padding-top: 18px; }
+header.top .pick { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
+
+.strip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }
+.tile { background: var(--panel); border-radius: 8px; padding: 10px 14px; display: grid; gap: 2px; }
+.tile b { font-size: 1.75rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.tile span { font-size: 0.85rem; color: var(--muted); }
+.source { font-size: 0.85rem; color: var(--muted); }
+
+.main { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(340px, 1fr); gap: 16px; align-items: start; }
+.mapbox { border: 2px solid var(--rule); border-radius: 10px; padding: 8px; overflow-x: auto; }
+svg.map { width: 100%; min-width: 900px; height: auto; display: block; }
+.node { cursor: pointer; }
+.node .shape { stroke-width: 3; }
+.node text { font-family: var(--font); fill: var(--ink); pointer-events: none; }
+.node .lbl { font-size: 20px; font-weight: 700; }
+.node .sub { font-size: 15px; fill: var(--muted); }
+.node.unvisited { opacity: 0.5; }
+.node.unvisited .shape { stroke-dasharray: 7 5; }
+.node.current .ring { stroke: var(--gate); stroke-width: 7; fill: none; }
+.node.dim { opacity: 0.18; }
+.badge rect { fill: var(--ink); } .badge text { fill: #fff; font: 700 15px var(--font); }
+.edge { fill: none; stroke: #6b7280; stroke-width: 3; }
+.edge.alt { stroke-dasharray: 8 6; stroke: #9ca3af; }
+.edge.on { stroke: var(--ink); stroke-width: 4; }
+.edge.alt.on { stroke: var(--gate); }
+.edge.dim { opacity: 0.15; }
+.elabel { font: 600 15px var(--font); fill: var(--muted); }
+.term rect { fill: #fff; stroke: #9ca3af; stroke-width: 2; stroke-dasharray: 6 4; }
+.term text { font: 600 15px var(--font); fill: var(--muted); }
+.term.on rect { stroke: var(--gate); stroke-dasharray: none; stroke-width: 3; }
+.term.on text { fill: var(--ink); }
+.token { fill: var(--gate); stroke: #fff; stroke-width: 3; }
+
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.controls input[type=range] { flex: 1 1 260px; accent-color: var(--gate); height: 32px; }
+.counter { font: 600 1rem var(--mono); min-width: 7.5em; }
+.follow { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.chain { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 44px; }
+.link { padding: 6px 10px; border: 2px solid var(--rule); border-radius: 6px; font-weight: 600; background: #fff; }
+.link.pending { color: var(--muted); border-style: dashed; font-weight: 400; }
+.arrow { color: var(--muted); font-weight: 700; }
+
+.panel { background: var(--panel); border-radius: 10px; padding: 16px; display: grid; gap: 12px; align-content: start; position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
+.panel .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.kv { display: grid; grid-template-columns: 8.5em 1fr; gap: 4px 10px; font-size: 0.95rem; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.chip { display: inline-block; white-space: nowrap; font: 700 0.9rem var(--font); padding: 3px 9px; border-radius: 99px; border: 2px solid currentColor; }
+.chip.ok { color: var(--ok); background: var(--ok-t); } .chip.bad { color: var(--bad); background: var(--bad-t); }
+.chip.warn { color: var(--warn); background: var(--warn-t); } .chip.info { color: var(--detect); background: var(--detect-t); }
+.recs { display: flex; flex-wrap: wrap; gap: 6px; }
+.rec { font: 600 0.88rem var(--mono); padding: 3px 7px; border-radius: 4px; background: #fff; border: 1px solid var(--rule); }
+details summary { cursor: pointer; font-weight: 600; }
+table.dec { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+table.dec th, table.dec td { text-align: left; padding: 6px 6px; border-top: 1px solid var(--rule); vertical-align: top; }
+table.dec tr.later { opacity: 0.5; }
+.est { font-size: 0.8rem; color: var(--warn); font-weight: 600; }
+ul.plain { margin: 0; padding-left: 1.2em; }
+
+dialog { width: min(1500px, 96vw); max-height: 94vh; border: 0; border-radius: 12px; padding: 0; color: var(--ink); background: var(--ground); }
+dialog::backdrop { background: rgba(17, 24, 39, 0.55); }
+.tl { padding: 20px; display: grid; gap: 14px; }
+.tl-head { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; }
+.tl-head .close { margin-left: auto; }
+.tl-ctl { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+.tl-ctl .grp { display: flex; gap: 6px; align-items: center; }
+.tl-ctl output { font: 700 1.1rem var(--mono); min-width: 2ch; text-align: center; }
+.tl-body { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(300px, 1fr); gap: 16px; }
+.gridbox { overflow-x: auto; border: 2px solid var(--rule); border-radius: 8px; padding: 8px; }
+table.grid { border-collapse: separate; border-spacing: 2px; font-size: 0.85rem; }
+table.grid th { text-align: left; font-weight: 600; white-space: nowrap; padding-right: 8px; }
+table.grid tr.sel th { color: var(--gate); }
+table.grid tr { cursor: pointer; }
+table.grid td.c { width: 15px; min-width: 15px; height: 24px; border-radius: 2px; text-align: center; font: 600 10px var(--mono); padding: 0; color: #fff; }
+td.c.z { background: #f1f2f4; } td.c.l1 { background: #93c5fd; color: var(--ink); } td.c.l2 { background: #3b82f6; } td.c.l3 { background: #1e3a8a; }
+td.c.future { background: repeating-linear-gradient(45deg, #fff, #fff 3px, #eceef1 3px, #eceef1 6px); color: transparent; }
+td.c.hit { box-shadow: inset 0 0 0 3px var(--gate); }
+td.c.today { outline: 2px solid var(--ink); }
+td.status { white-space: nowrap; padding-left: 8px; font-size: 0.82rem; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.85rem; color: var(--muted); align-items: center; }
+.sw { display: inline-block; width: 15px; height: 15px; border-radius: 2px; vertical-align: -2px; margin-right: 4px; }
+ol.walk { margin: 0; padding-left: 1.3em; display: grid; gap: 6px; }
+ul.log { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow-y: auto; font-size: 0.92rem; }
+ul.log li { padding: 6px 0; border-top: 1px solid var(--rule); }
+
+@media (max-width: 1100px) { .main, .tl-body { grid-template-columns: 1fr; } .panel { position: static; max-height: none; } .strip { grid-template-columns: repeat(2, 1fr); } }
+@media (prefers-reduced-motion: reduce) { .token { display: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>pm-agent Process</h1>
+      <p class="muted">Problem Management, one agent at a time: replay of a real run, with every gate decision.</p>
+    </div>
+    <div class="pick">
+      <label for="trace">Run</label>
+      <select id="trace"></select>
+    </div>
+  </header>
+
+  <section aria-label="Run summary">
+    <div class="strip" id="strip"></div>
+    <p class="source" id="source"></p>
+  </section>
+
+  <div class="main">
+    <section style="display:grid;gap:12px;min-width:0" aria-label="Process map and replay">
+      <div class="mapbox"><svg class="map" id="map" viewBox="0 0 1280 790" role="group" aria-label="Process map: select a step or gate for details"></svg></div>
+      <div class="controls" aria-label="Replay controls">
+        <button id="back" aria-label="Step back">◀ Back</button>
+        <button id="play" aria-label="Play">▶ Play</button>
+        <button id="step" aria-label="Step forward">Step ▶</button>
+        <select id="speed" aria-label="Replay speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+        <input type="range" id="scrub" min="0" max="0" value="0" aria-label="Replay position">
+        <span class="counter" id="counter" aria-live="polite">0 / 0</span>
+      </div>
+      <div class="follow">
+        <label for="case">Follow one case</label>
+        <select id="case"><option value="">All cases</option></select>
+        <div class="chain" id="chain" aria-live="polite"></div>
+      </div>
+    </section>
+    <aside class="panel" id="panel" aria-live="polite" aria-label="Details"></aside>
+  </div>
+  <p class="source">The run file records when each gate decision was made. It does not record when the agents themselves ran, so those steps are placed just before the decision they led to and marked “estimated”. Data is synthetic.</p>
+</div>
+
+<dialog id="tl" aria-labelledby="tl-title">
+  <div class="tl">
+    <div class="tl-head">
+      <div><h2 id="tl-title">Problem Detection Time-Lapse</h2><p class="muted" id="tl-sub"></p></div>
+      <button class="close" id="tl-close" aria-label="Close the time-lapse">Close ✕</button>
+    </div>
+    <div class="tl-ctl">
+      <button id="tl-play" aria-label="Play the incident history">▶ Play</button>
+      <span class="counter" id="tl-day"></span>
+      <input type="range" id="tl-scrub" min="1" max="60" value="60" aria-label="Replay day" style="flex:1 1 220px;accent-color:var(--gate)">
+      <span class="grp">Threshold <button id="thr-dn" aria-label="Lower the threshold">−</button><output id="thr" aria-live="polite">5</output><button id="thr-up" aria-label="Raise the threshold">+</button></span>
+      <span class="grp"><label for="win">Window</label><select id="win"><option value="7">7 days</option><option value="14" selected>14 days</option><option value="30">30 days</option></select></span>
+      <button id="key" aria-pressed="false">Answer key</button>
+    </div>
+    <p id="tl-rule" style="font-weight:600"></p>
+    <div class="tl-body">
+      <div style="display:grid;gap:8px;min-width:0">
+        <div class="gridbox"><table class="grid" id="grid" aria-label="Incidents per configuration item per day"></table></div>
+        <div class="legend">
+          <span><span class="sw" style="background:#93c5fd"></span>1 incident</span><span><span class="sw" style="background:#3b82f6"></span>2</span>
+          <span><span class="sw" style="background:#1e3a8a"></span>3+ (number shown)</span>
+          <span><span class="sw" style="box-shadow:inset 0 0 0 3px var(--gate)"></span>incidents that triggered detection</span>
+          <span><span class="sw" style="outline:2px solid var(--ink)"></span>current replay day</span>
+          <span><span class="sw" style="background:repeating-linear-gradient(45deg,#fff,#fff 3px,#eceef1 3px,#eceef1 6px)"></span>not replayed yet</span>
+        </div>
+        <p class="source">This replay applies the first part of the detector's rule, the count on one CI in the window. The real agent then clusters each group's incidents by text (TF-IDF) and also groups by business service, so its candidates can differ from the count alone. Incidents without a CI are not shown.</p>
+      </div>
+      <div style="display:grid;gap:14px;align-content:start">
+        <div><h3>Detection walkthrough</h3><div id="walk" class="muted">Select any row to see how the agent judged that CI.</div></div>
+        <div><h3>Detection log</h3><ul class="log" id="tl-log"></ul></div>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<script src="traces/sample.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const SVGNS = "http://www.w3.org/2000/svg";
+const h = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) if (v !== null && v !== undefined) k === "class" ? n.className = v : n.setAttribute(k, v);
+  for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) n.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return n;
+};
+const s = (tag, attrs = {}, ...kids) => {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  for (const k of kids) n.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return n;
+};
+
+// ---- layout: three rows, left-right, right-left, left-right ----------------------------------------------
+const STAGE = { synthetic: "data", detect: "detect", gate1: "gate", rca: "rca", gate2: "gate", knowledge: "know",
+  change: "change", gate3: "gate", implement: "change", verify: "verify", gate4: "gate", report: "report" };
+const STAGE_NAME = { data: "Data", detect: "Detection", rca: "Analysis", know: "Knowledge", change: "Change", verify: "Verification", report: "Reporting", gate: "Human gate" };
+const POS = { synthetic: [150, 120], detect: [470, 120], gate1: [790, 120], rca: [1110, 120],
+  gate2: [1110, 380], knowledge: [790, 380], change: [470, 380], gate3: [150, 380],
+  implement: [150, 640], verify: [470, 640], gate4: [790, 640], report: [1110, 640] };
+const PATHS = {
+  "synthetic>detect": "M255,120 L362,120", "detect>gate1": "M575,120 L692,120", "gate1>rca": "M885,120 L1002,120",
+  "rca>gate2": "M1080,163 L1080,334", "gate2>rca": "M1140,334 L1140,166", "gate2>knowledge": "M1015,380 L898,380",
+  "knowledge>change": "M685,380 L578,380", "change>gate3": "M365,380 L248,380", "gate3>implement": "M150,442 L150,594",
+  "implement>verify": "M255,640 L362,640", "verify>gate4": "M575,640 L692,640", "gate4>report": "M885,640 L1002,640",
+  "gate1>gate1": "M750,93 C 715,10 865,10 830,93",
+  "gate1>end": "M790,182 L790,226", "gate2>end": "M1110,442 L1110,476", "gate3>end": "M150,318 L150,272", "gate4>end": "M790,702 L790,731",
+};
+const TERMS = { gate1: [790, 248, "Not a problem"], gate2: [1110, 498, "RCA rejected"], gate3: [150, 250, "Change rejected"], gate4: [790, 753, "Problem stays open"] };
+const LABELS = { "gate1>rca": ["approve", 945, 108], "gate1>end": ["reject", 838, 210], "gate1>gate1": ["merge", 790, 22],
+  "rca>gate2": ["analysis", 1022, 250], "gate2>rca": ["send back", 1205, 250], "gate2>knowledge": ["accept", 957, 368],
+  "gate2>end": ["reject", 1158, 465], "gate3>implement": ["approve", 200, 520], "gate3>end": ["reject", 192, 300],
+  "gate4>report": ["close", 945, 628], "gate4>end": ["keep open", 845, 722], "detect>gate1": ["candidates", 633, 108] };
+
+const GOOD = ["approve", "accept", "close", "published", "seeded", "written", "closed successful", "clean"];
+function chipClass(d) {
+  d = String(d || "");
+  if (d.includes("override")) return ["warn", "⚠"];
+  if (GOOD.some(g => d === g || d.startsWith(g + " "))) return ["ok", "✓"];
+  if (["reject"].includes(d)) return ["bad", "✗"];
+  if (["send_back", "keep_open", "recurred", "draft"].includes(d)) return ["warn", "↺"];
+  return ["info", "•"];
+}
+const chip = d => { const [c, i] = chipClass(d); return h("span", { class: `chip ${c}` }, `${i} ${String(d).replaceAll("_", " ")}`); };
+
+let T = null, EV = [], idx = 0, timer = null, follow = "", view = { kind: "event" }, tokenAnim = null;
+
+// ---- loading ------------------------------------------------------------------------------------------------
+async function init() {
+  let names = [];
+  if (location.protocol !== "file:") {
+    try { names = (await (await fetch("traces/index.json", { cache: "no-store" })).json()).traces; } catch (e) { names = []; }
+  }
+  const sel = $("trace");
+  sel.replaceChildren(...names.map(n => h("option", { value: n }, n)));
+  if (window.SAMPLE_TRACE) sel.append(h("option", { value: "__sample" }, `sample (run ${window.SAMPLE_TRACE.run_id}, bundled)`));
+  if (!sel.options.length) { $("panel").replaceChildren(h("p", {}, "No trace found. Run: python trace_export.py --run-id <id> --sample")); return; }
+  sel.addEventListener("change", () => load(sel.value));
+  load(sel.value);
+}
+async function load(name) {
+  stop();
+  if (name === "__sample") T = window.SAMPLE_TRACE;
+  else {
+    try { T = await (await fetch(`traces/${name}.json`, { cache: "no-store" })).json(); }
+    catch (e) { T = window.SAMPLE_TRACE; }
+  }
+  follow = "";
+  $("case").replaceChildren(h("option", { value: "" }, "All cases"),
+    ...T.cases.map(c => h("option", { value: c.id }, `${c.id} · ${c.ci}${c.problem ? " · " + c.problem : ""} · ${c.outcome}`)));
+  renderStrip();
+  drawMap();
+  setEvents();
+  view = { kind: "event" };
+  go(0, false);
+  applyHash();
+}
+// deep links for a demo: #at=30 (event), #case=C2 (follow), #node=gate4 (details), #tl (detection time-lapse), #play&speed=4
+function applyHash() {
+  const q = new URLSearchParams(location.hash.slice(1));
+  if (q.get("case") && T.cases.some(c => c.id === q.get("case"))) { $("case").value = q.get("case"); follow = q.get("case"); setEvents(); view = { kind: "case", id: follow }; }
+  if (q.has("at")) go(q.get("at") === "end" ? EV.length : +q.get("at"), false);
+  const n = q.get("node") && nodeById(q.get("node"));
+  if (n) { view = n.kind === "gate" ? { kind: "gate", id: n.id } : { kind: "node", id: n.id }; renderPanel(); }
+  if (q.has("tl")) openTL();
+  if (q.get("speed")) $("speed").value = q.get("speed");
+  if (q.has("play")) play();
+}
+function setEvents() {
+  EV = follow ? T.events.filter(e => e.case_id === follow || !e.case_id) : T.events;
+  $("scrub").max = EV.length;
+}
+
+// ---- summary strip -------------------------------------------------------------------------------------------
+function renderStrip() {
+  const m = T.summary;
+  const tiles = [["Incidents analyzed", m.incidents_analyzed], ["Problems opened", m.problems_opened],
+    ["Precision / recall", `${m.precision?.toFixed(2) ?? "—"} / ${m.recall?.toFixed(2) ?? "—"}`], ["RCA accuracy", m.rca_accuracy],
+    ["KB articles", m.kb_articles], ["Changes", `${m.changes}`], ["Problems closed", `${m.problems_closed}${m.problems_open ? ` (${m.problems_open} open)` : ""}`]];
+  $("strip").replaceChildren(...tiles.map(([k, v]) => h("div", { class: "tile" }, h("b", {}, v ?? "—"), h("span", {}, k))));
+  $("source").textContent = `Run ${T.run_id} · ${T.tag} · seed ${T.seed}. Precision and recall: mean over the planted patterns `
+    + `(${m.planted_found} planted patterns found; red herring raised: ${m.decoy_raised ? "yes" : "no"}). Source: ${m.source}.`;
+}
+
+// ---- process map ---------------------------------------------------------------------------------------------
+function drawMap() {
+  const svg = $("map");
+  svg.replaceChildren();
+  svg.append(s("defs", {}, s("marker", { id: "ah", viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" },
+    s("path", { d: "M0,0 L10,5 L0,10 z", fill: "#4b5563" }))));
+  for (const e of T.edges) {
+    const key = `${e.from}>${e.to.startsWith("end") ? "end" : e.to}`;
+    if (!PATHS[key]) continue;
+    svg.append(s("path", { d: PATHS[key], class: `edge ${e.kind === "alt" ? "alt" : ""}`, id: `edge-${key}`, "marker-end": "url(#ah)" }));
+    if (LABELS[key]) svg.append(s("text", { x: LABELS[key][1], y: LABELS[key][2], class: "elabel", "text-anchor": "middle" }, LABELS[key][0]));
+  }
+  for (const [g, [x, y, label]] of Object.entries(TERMS)) {
+    svg.append(s("g", { class: "term", id: `term-${g}` }, s("rect", { x: x - 92, y: y - 20, width: 184, height: 40, rx: 20 }),
+      s("text", { x, y: y + 5, "text-anchor": "middle" }, `■ ${label}`)));
+  }
+  for (const n of T.nodes) {
+    const [x, y] = POS[n.id];
+    const st = STAGE[n.id];
+    const g = s("g", { class: "node", id: `node-${n.id}`, tabindex: "0", role: "button", "aria-label": `${n.label}: show details` });
+    if (n.kind === "gate") {
+      const d = `M${x},${y - 62} L${x + 95},${y} L${x},${y + 62} L${x - 95},${y} Z`;
+      g.append(s("path", { d: `M${x},${y - 72} L${x + 108},${y} L${x},${y + 72} L${x - 108},${y} Z`, class: "ring" }),
+        s("path", { d, class: "shape", fill: `var(--gate-t)`, stroke: `var(--gate)` }));
+      const [a, b] = n.label.split(": ");
+      g.append(s("text", { x, y: y - 4, "text-anchor": "middle", class: "lbl" }, a), s("text", { x, y: y + 18, "text-anchor": "middle", class: "sub" }, b));
+    } else {
+      g.append(s("rect", { x: x - 115, y: y - 53, width: 230, height: 106, rx: 14, class: "ring" }),
+        s("rect", { x: x - 105, y: y - 43, width: 210, height: 86, rx: 10, class: "shape", fill: `var(--${st}-t)`, stroke: `var(--${st})` }),
+        s("text", { x, y: y - 5, "text-anchor": "middle", class: "lbl" }, n.label),
+        s("text", { x, y: y + 20, "text-anchor": "middle", class: "sub" }, STAGE_NAME[st]));
+    }
+    const bx = n.kind === "gate" ? x + 70 : x + 88, by = n.kind === "gate" ? y - 62 : y - 56;
+    g.append(s("g", { class: "badge", id: `badge-${n.id}` }, s("rect", { x: bx - 16, y: by, width: 32, height: 24, rx: 12 }),
+      s("text", { x: bx, y: by + 17, "text-anchor": "middle" }, "0")));
+    const open = () => { view = n.kind === "gate" ? { kind: "gate", id: n.id } : { kind: "node", id: n.id }; renderPanel(); };
+    g.addEventListener("click", open);
+    g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+    svg.append(g);
+  }
+  tokenAnim = s("circle", { r: 11, class: "token", cx: -50, cy: -50 });
+  svg.append(tokenAnim);
+}
+
+function paintMap() {
+  const shown = EV.slice(0, idx);
+  const cur = EV[idx - 1];
+  const counts = {}, edgesOn = new Set(), termsOn = new Set();
+  for (const e of shown) {
+    counts[e.node] = (counts[e.node] || 0) + 1;
+    const from = e.from_node || (e.node === "detect" ? "synthetic" : null);
+    if (from) edgesOn.add(`${from}>${e.node}`);
+    if (/^(reject|keep_open)$/.test(e.decision)) { edgesOn.add(`${e.node}>end`); termsOn.add(e.node); }
+    if (e.node === "report") edgesOn.add("gate4>report");
+  }
+  const caseNodes = follow ? new Set(T.events.filter(e => e.case_id === follow).map(e => e.node).concat(["synthetic", "report"])) : null;
+  for (const n of T.nodes) {
+    const g = $(`node-${n.id}`);
+    g.classList.toggle("unvisited", !counts[n.id]);
+    g.classList.toggle("current", !!cur && cur.node === n.id);
+    g.classList.toggle("dim", !!caseNodes && !caseNodes.has(n.id));
+    $(`badge-${n.id}`).querySelector("text").textContent = counts[n.id] || 0;
+    g.setAttribute("aria-label", `${n.label}: ${counts[n.id] || 0} events so far${cur && cur.node === n.id ? ", current step" : ""}. Show details`);
+  }
+  document.querySelectorAll(".edge").forEach(p => {
+    const key = p.id.slice(5);
+    p.classList.toggle("on", edgesOn.has(key));
+    p.classList.toggle("dim", !!caseNodes && !key.split(">").every(k => k === "end" || caseNodes.has(k)));
+  });
+  for (const g of Object.keys(TERMS)) $(`term-${g}`).classList.toggle("on", termsOn.has(g));
+}
+
+function moveToken(e) {
+  if (!e || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const from = e.from_node || (e.node === "detect" ? "synthetic" : null);
+  const legs = [];
+  if (from && from !== e.node && PATHS[`${from}>${e.node}`]) legs.push(`${from}>${e.node}`);
+  if (/^(reject|keep_open)$/.test(e.decision)) legs.push(`${e.node}>end`);
+  if (e.node === "gate1" && e.decision === "merge") legs.push("gate1>gate1");
+  if (!legs.length) { const [x, y] = POS[e.node]; tokenAnim.setAttribute("cx", x); tokenAnim.setAttribute("cy", y - (T.nodes.find(n => n.id === e.node).kind === "gate" ? 62 : 43)); return; }
+  const dur = 650 / +$("speed").value;
+  let leg = 0, t0 = null;
+  const pathEl = () => $(`edge-${legs[leg]}`);
+  const stepFn = ts => {
+    const p = pathEl();
+    if (!p) return;
+    t0 = t0 ?? ts;
+    const f = Math.min((ts - t0) / dur, 1);
+    const pt = p.getPointAtLength(p.getTotalLength() * f);
+    tokenAnim.setAttribute("cx", pt.x); tokenAnim.setAttribute("cy", pt.y);
+    if (f < 1) requestAnimationFrame(stepFn);
+    else if (++leg < legs.length) { t0 = null; requestAnimationFrame(stepFn); }
+  };
+  requestAnimationFrame(stepFn);
+}
+
+// ---- replay --------------------------------------------------------------------------------------------------
+function go(i, animate = true) {
+  idx = Math.max(0, Math.min(i, EV.length));
+  $("scrub").value = idx;
+  $("counter").textContent = `${idx} / ${EV.length}`;
+  $("back").disabled = idx === 0;
+  $("step").disabled = idx === EV.length;
+  paintMap();
+  if (animate) moveToken(EV[idx - 1]);
+  if (view.kind !== "node") renderPanel();
+  renderChain();
+}
+function stop() { clearInterval(timer); timer = null; $("play").textContent = "▶ Play"; $("play").setAttribute("aria-label", "Play"); }
+function play() {
+  if (timer) return stop();
+  if (idx >= EV.length) go(0, false);
+  view = { kind: "event" };
+  $("play").textContent = "❚❚ Pause"; $("play").setAttribute("aria-label", "Pause");
+  const tick = () => { if (idx >= EV.length) return stop(); go(idx + 1); };
+  tick();
+  timer = setInterval(tick, 1500 / +$("speed").value);
+}
+$("play").addEventListener("click", play);
+$("step").addEventListener("click", () => { stop(); view = { kind: "event" }; go(idx + 1); });
+$("back").addEventListener("click", () => { stop(); view = { kind: "event" }; go(idx - 1, false); });
+$("scrub").addEventListener("input", e => { stop(); view = { kind: "event" }; go(+e.target.value, false); });
+$("speed").addEventListener("change", () => { if (timer) { stop(); play(); } });
+$("case").addEventListener("change", e => {
+  stop(); follow = e.target.value;
+  const at = EV[idx - 1]?.seq ?? 0;
+  setEvents();
+  view = follow ? { kind: "case", id: follow } : { kind: "event" };
+  go(EV.filter(x => x.seq <= at).length, false);
+});
+document.addEventListener("keydown", e => {
+  if ($("tl").open || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+  if (e.key === "ArrowRight") { e.preventDefault(); $("step").click(); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); $("back").click(); }
+  else if (e.key === " " && document.activeElement === document.body) { e.preventDefault(); play(); }
+});
+
+// ---- follow one case: the growing chain ---------------------------------------------------------------------
+function renderChain() {
+  const box = $("chain");
+  if (!follow) { box.replaceChildren(h("span", { class: "muted" }, "Pick a case to see its records appear as the replay reaches them.")); return; }
+  const c = T.cases.find(x => x.id === follow);
+  const seen = T.events.filter(e => e.case_id === follow && EV.slice(0, idx).includes(e));
+  const has = node => seen.find(e => e.node === node);
+  const rca = has("rca"), g4 = [...seen].reverse().find(e => e.node === "gate4"), g1 = has("gate1");
+  const links = [
+    [`${c.incidents.length} incidents`, has("detect")],
+    [c.problem || "no problem", g1],
+    [rca ? `RCA: ${rca.details.method || ""}` : "RCA", rca],
+    [(has("knowledge")?.records.find(r => r.table === "kb_knowledge") || {}).number || "KB article", has("knowledge")],
+    [(has("gate3")?.records.find(r => r.table === "change_request") || {}).number || "Change", has("gate3")],
+    [g4 ? (g4.decision === "keep_open" ? "kept open" : g4.decision.includes("override") ? "closed (override)" : "closed") : (g1 && g1.decision === "reject" ? "rejected at Gate 1" : "closure"), g4 || (g1 && g1.decision === "reject")],
+  ];
+  const out = [];
+  links.forEach(([text, on], i) => { if (i) out.push(h("span", { class: "arrow", "aria-hidden": "true" }, "→")); out.push(h("span", { class: `link ${on ? "" : "pending"}` }, text)); });
+  box.replaceChildren(...out);
+}
+
+// ---- side panel ----------------------------------------------------------------------------------------------
+const nodeById = id => T.nodes.find(n => n.id === id);
+const caseById = id => T.cases.find(c => c.id === id);
+const fmtTime = t => `${t.slice(0, 10)} ${t.slice(11, 19)} UTC`;
+function records(recs) {
+  const inc = recs.filter(r => r.table === "incident"), other = recs.filter(r => r.table !== "incident");
+  return h("div", { style: "display:grid;gap:6px" },
+    other.length ? h("div", { class: "recs" }, other.map(r => h("span", { class: "rec" }, r.number))) : null,
+    inc.length ? h("details", {}, h("summary", {}, `${inc.length} incident${inc.length > 1 ? "s" : ""}`),
+      h("div", { class: "recs", style: "margin-top:6px" }, inc.map(r => h("span", { class: "rec" }, r.number)))) : null);
+}
+function detailRows(d) {
+  const rows = [];
+  const add = (k, v) => { if (v !== null && v !== undefined && v !== "" && !(Array.isArray(v) && !v.length)) rows.push([k, v]); };
+  add("Method", d.method && `${d.method}${d.method_reason ? " (" + d.method_reason + ")" : ""}`);
+  add("Root cause", d.root_cause); add("Workaround", d.workaround); add("Confidence", d.confidence_reason);
+  if (Array.isArray(d.whys)) add("5 Whys", h("ol", { class: "plain" }, d.whys.map(w => h("li", {}, w))));
+  add("Score", d.score !== undefined ? `${(+d.score).toFixed(2)} (${Object.entries(d.score_parts || {}).map(([k, v]) => `${k} ${v}`).join(", ")})` : null);
+  add("Cohesion / purity", d.cohesion !== undefined ? `${d.cohesion} / ${d.purity}` : null);
+  add("Fix", d.fix_summary); add("Risk", d.risk);
+  if (d.approvals) add("Approvals", h("ul", { class: "plain" }, d.approvals.map(a => h("li", {}, `${a.round}: ${a.approver} (${a.group})`))));
+  add("Work", d.work_start && `${d.work_start.slice(0, 19)} → ${(d.work_end || "").slice(0, 19)}`);
+  if (d.similar) add("Similar", h("ul", { class: "plain" }, d.similar.map(x => h("li", {}, `${x.number} ${x.opened_at.slice(0, 10)}: ${x.short_description} (${x.similarity})`))));
+  add("Window ends", d.window_end && d.window_end.slice(0, 10));
+  add("Override", d.override); add("Close notes", d.close_notes); add("Reason", d.reason);
+  add("Edits", d.edits && Object.keys(d.edits).length ? JSON.stringify(d.edits) : null);
+  add("Linked by", d.linked && Object.entries(d.linked).map(([k, v]) => `${k.replaceAll("_", " ")}: ${v}`).join(", "));
+  add("Counts", d.counts && Object.entries(d.counts).map(([k, v]) => `${k} ${v}`).join(", "));
+  return rows.length ? h("dl", { class: "kv" }, rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])) : null;
+}
+function tabs() {
+  const t = (kind, label, extra = {}) => h("button", { "aria-pressed": String(view.kind === kind), onclick: null, "data-k": kind, ...extra }, label);
+  const bar = h("div", { class: "tabs" }, t("event", "Current event"), follow ? t("case", "Case") : null);
+  bar.addEventListener("click", e => { const k = e.target.dataset?.k; if (k) { view = k === "case" ? { kind: "case", id: follow } : { kind: k }; renderPanel(); } });
+  return bar;
+}
+function renderPanel() {
+  const panel = $("panel");
+  const p = { replaceChildren: (...kids) => panel.replaceChildren(...kids.filter(k => k !== null && k !== undefined && k !== false)) };
+  if (view.kind === "event") {
+    const e = EV[idx - 1];
+    if (!e) return p.replaceChildren(tabs(), h("h2", {}, "Ready"), h("p", {}, `${EV.length} events${follow ? ` for ${follow}` : ""}. Press Play, or Step to go one event at a time. Select any step or gate on the map for its details.`));
+    const n = nodeById(e.node), c = e.case_id && caseById(e.case_id);
+    return p.replaceChildren(tabs(),
+      h("div", {}, h("p", { class: "muted" }, `Event ${idx} of ${EV.length} · ${fmtTime(e.timestamp)} `, e.exact ? null : h("span", { class: "est" }, "estimated")), h("h2", {}, n.label)),
+      h("dl", { class: "kv" }, h("dt", {}, "Agent"), h("dd", {}, e.agent), h("dt", {}, "Decision"), h("dd", {}, chip(e.decision)),
+        c ? h("dt", {}, "Case") : null, c ? h("dd", {}, `${c.id} · ${c.where}${c.problem ? " · " + c.problem : ""}`) : null),
+      h("p", {}, e.summary),
+      e.records.length ? h("div", {}, h("h3", {}, "ServiceNow records"), records(e.records)) : null,
+      detailRows(e.details || {}));
+  }
+  if (view.kind === "node") {
+    const n = nodeById(view.id), evs = T.events.filter(e => e.node === n.id), dec = {};
+    evs.forEach(e => dec[e.decision] = (dec[e.decision] || 0) + 1);
+    return p.replaceChildren(tabs(), h("h2", {}, n.label), h("p", { class: "muted" }, `${n.agent} · ${STAGE_NAME[STAGE[n.id]]}`),
+      h("p", {}, n.does),
+      h("dl", { class: "kv" }, h("dt", {}, "Method"), h("dd", {}, n.method || "—"), h("dt", {}, "Inputs"), h("dd", {}, n.inputs),
+        h("dt", {}, "Outputs"), h("dd", {}, n.outputs), h("dt", {}, "Reads"), h("dd", {}, n.reads.join(", ") || "—"),
+        h("dt", {}, "Writes"), h("dd", {}, n.writes.join(", ") || "—"),
+        h("dt", {}, "This run"), h("dd", {}, `${evs.length} events: ` + Object.entries(dec).map(([k, v]) => `${v} ${k.replaceAll("_", " ")}`).join(", "))),
+      n.id === "detect" ? h("button", { id: "open-tl" }, "Open the detection time-lapse") : null);
+  }
+  if (view.kind === "gate") {
+    const n = nodeById(view.id), shown = new Set(EV.slice(0, idx));
+    const evs = T.events.filter(e => e.node === n.id && (!follow || e.case_id === follow));
+    return p.replaceChildren(tabs(), h("h2", {}, n.label), h("p", {}, n.does),
+      h("p", { class: "muted" }, `Choices: ${n.choices.join(" · ")}`),
+      h("table", { class: "dec" }, h("thead", {}, h("tr", {}, h("th", {}, "Case"), h("th", {}, "Decision"), h("th", {}, "By, when"), h("th", {}, "Evidence shown"))),
+        h("tbody", {}, evs.map(e => {
+          const c = caseById(e.case_id) || {};
+          const ev = T.events.filter(x => x.case_id === e.case_id && x.seq < e.seq).pop();
+          return h("tr", { class: shown.has(e) ? "" : "later" }, h("td", {}, `${c.id} ${c.ci || ""}`), h("td", {}, chip(e.decision)),
+            h("td", {}, e.agent.replace("human: ", ""), h("br"), h("span", { class: "muted" }, e.timestamp.slice(11, 19))),
+            h("td", {}, ev ? ev.summary : "—"));
+        }))),
+      h("p", { class: "muted" }, "Faded rows come later in the replay."));
+  }
+  if (view.kind === "case") {
+    const c = caseById(view.id), evs = T.events.filter(e => e.case_id === c.id);
+    return p.replaceChildren(tabs(), h("h2", {}, `${c.id} · ${c.ci}`), h("p", {}, c.title),
+      h("dl", { class: "kv" }, h("dt", {}, "Where"), h("dd", {}, c.where), h("dt", {}, "Problem"), h("dd", {}, c.problem || "none"),
+        h("dt", {}, "Outcome"), h("dd", {}, chip(c.outcome)), h("dt", {}, "Answer key"), h("dd", {}, c.pattern ? `planted pattern ${c.pattern}` : "not a planted pattern"),
+        h("dt", {}, "Records"), h("dd", {}, records(c.chain))),
+      h("h3", {}, "Its path"),
+      h("ol", { class: "plain" }, evs.map(e => h("li", { class: EV.slice(0, idx).includes(e) ? "" : "muted" }, `${nodeById(e.node).label}: `, chip(e.decision)))));
+  }
+}
+$("panel").addEventListener("click", e => { if (e.target.id === "open-tl") openTL(); });
+
+// ---- detection time-lapse --------------------------------------------------------------------------------------
+const TL = { day: 60, thr: 5, win: 14, key: false, sel: null, timer: null };
+function openTL() {
+  const d = T.detection;
+  TL.thr = d.min_incidents; TL.win = d.window_days; TL.day = d.days;
+  $("thr").textContent = TL.thr; $("win").value = String(TL.win); $("tl-scrub").max = d.days; $("tl-scrub").value = TL.day;
+  $("tl-sub").textContent = `Run ${T.run_id} · ${d.incidents.length} incidents over ${d.days} days from ${d.first_day} · rebuilt from seed ${T.seed}`;
+  renderTL();
+  $("tl").showModal();
+}
+function cis() {
+  const m = {};
+  for (const r of T.detection.incidents) if (r.ci) (m[r.ci] ||= []).push(r);
+  return Object.entries(m).sort((a, b) => b[1].length - a[1].length);
+}
+function trigger(rows) {
+  const byDay = Array(T.detection.days + 1).fill(0);
+  rows.forEach(r => byDay[r.day]++);
+  for (let d = 0; d <= Math.min(TL.day - 1, T.detection.days - 1); d++) {
+    let n = 0; for (let k = Math.max(0, d - TL.win + 1); k <= d; k++) n += byDay[k];
+    if (n >= TL.thr) return { day: d, n };
+  }
+  return null;
+}
+function truth(rows) {
+  const p = rows.reduce((m, r) => (m[r.pattern] = (m[r.pattern] || 0) + 1, m), {});
+  const top = Object.entries(p).sort((a, b) => b[1] - a[1])[0][0];
+  const ak = T.detection.answer_key[top];
+  return top === "noise" ? "noise only" : ak ? `${ak.expect_problem ? "planted " + top : "red herring"}: ${ak.title}` : top;
+}
+function renderTL() {
+  const d = T.detection, first = new Date(d.first_day + "T00:00:00Z");
+  const dateOf = k => new Date(first.getTime() + k * 864e5).toISOString().slice(0, 10);
+  $("tl-day").textContent = `Day ${TL.day} of ${d.days} · ${dateOf(TL.day - 1)}`;
+  $("tl-rule").textContent = `Rule: a CI becomes a candidate when it has ${TL.thr}+ incidents in ${TL.win} days.`;
+  $("key").setAttribute("aria-pressed", String(TL.key));
+  const rows = cis(), log = [];
+  const head = h("tr", {}, h("th", {}, "CI"), ...Array.from({ length: d.days }, (_, k) => h("th", { class: "mono", style: "font-weight:400;font-size:9px;text-align:center" }, (k + 1) % 10 === 0 ? k + 1 : "")), h("th", {}, ""));
+  const body = rows.map(([ci, list]) => {
+    const t = trigger(list), byDay = Array(d.days).fill(0);
+    list.forEach(r => byDay[r.day]++);
+    if (t) log.push({ day: t.day, ci, n: t.n });
+    const cells = byDay.map((n, k) => {
+      const future = k >= TL.day, hit = t && k <= t.day && k > t.day - TL.win && n;
+      const cls = future ? "future" : n === 0 ? "z" : n === 1 ? "l1" : n === 2 ? "l2" : "l3";
+      return h("td", { class: `c ${cls}${hit ? " hit" : ""}${k === TL.day - 1 ? " today" : ""}`, title: `${ci}, ${dateOf(k)}: ${future ? "not replayed yet" : n + " incidents"}` }, !future && n >= 3 ? n : "");
+    });
+    const c = T.cases.find(x => x.ci === ci);
+    const status = t ? `● triggered day ${t.day + 1}` : "○ below threshold";
+    const tr = h("tr", { class: TL.sel === ci ? "sel" : "", tabindex: "0", "aria-label": `${ci}: ${list.length} incidents, ${status}` },
+      h("th", {}, ci), ...cells, h("td", { class: "status" }, status, TL.key ? h("div", { class: "muted" }, truth(list)) : null,
+        c ? h("div", { class: "muted" }, `run: ${c.id} → ${c.problem ? c.problem + ", " + c.outcome : "rejected at Gate 1"}`) : null));
+    const pick = () => { TL.sel = ci; renderTL(); };
+    tr.addEventListener("click", pick);
+    tr.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
+    return tr;
+  });
+  $("grid").replaceChildren(h("thead", {}, head), h("tbody", {}, body));
+  log.sort((a, b) => a.day - b.day);
+  $("tl-log").replaceChildren(...(log.length ? log.map(l => h("li", {}, h("b", {}, `Day ${l.day + 1} (${dateOf(l.day)}) `), `${l.ci} reaches ${l.n} incidents in ${TL.win} days → candidate`))
+    : [h("li", { class: "muted" }, "No decisions yet. Press Play to replay the incident history.")]));
+  renderWalk(rows, dateOf);
+}
+function renderWalk(rows, dateOf) {
+  const box = $("walk");
+  const row = rows.find(([ci]) => ci === TL.sel);
+  if (!row) { box.replaceChildren(h("span", { class: "muted" }, "Select any row to see how the agent judged that CI.")); return; }
+  const [ci, list] = row, t = trigger(list);
+  const upto = list.filter(r => r.day < TL.day && r.day > TL.day - 1 - TL.win).length;
+  const c = T.cases.find(x => x.ci === ci);
+  const det = c && T.events.find(e => e.node === "detect" && e.case_id === c.id);
+  const g1 = c && T.events.find(e => e.node === "gate1" && e.case_id === c.id);
+  box.replaceChildren(h("h3", {}, ci), h("ol", { class: "walk" },
+    h("li", {}, `Count: ${upto} incidents in the ${TL.win} days up to day ${TL.day} (${dateOf(TL.day - 1)}); ${list.length} in all 60 days.`),
+    h("li", {}, t ? `Threshold: reached ${t.n} ≥ ${TL.thr} on day ${t.day + 1} → candidate.` : `Threshold: never ${TL.thr}+ in ${TL.win} days so far → no candidate.`),
+    h("li", {}, det ? `Text clustering (real run): ${c.id}, ${det.details.where}, cohesion ${det.details.cohesion}, purity ${det.details.purity}, confidence ${det.decision.split("· ")[1]}.`
+      : "Text clustering (real run): no candidate on this CI."),
+    h("li", {}, g1 ? h("span", {}, "Gate 1: ", chip(g1.decision), ` by ${g1.agent.replace("human: ", "")}${c.problem ? ` → ${c.problem}` : ""}.`) : "Gate 1: not reached."),
+    TL.key ? h("li", {}, `Answer key: ${truth(list)}.`) : null));
+}
+$("tl-close").addEventListener("click", () => { clearInterval(TL.timer); TL.timer = null; $("tl").close(); });
+$("tl").addEventListener("close", () => { clearInterval(TL.timer); TL.timer = null; $("tl-play").textContent = "▶ Play"; });
+$("tl-play").addEventListener("click", () => {
+  if (TL.timer) { clearInterval(TL.timer); TL.timer = null; $("tl-play").textContent = "▶ Play"; return; }
+  if (TL.day >= T.detection.days) TL.day = 0;
+  $("tl-play").textContent = "❚❚ Pause";
+  TL.timer = setInterval(() => {
+    TL.day++; $("tl-scrub").value = TL.day; renderTL();
+    if (TL.day >= T.detection.days) { clearInterval(TL.timer); TL.timer = null; $("tl-play").textContent = "▶ Play"; }
+  }, 350);
+});
+$("tl-scrub").addEventListener("input", e => { TL.day = +e.target.value; renderTL(); });
+$("thr-dn").addEventListener("click", () => { TL.thr = Math.max(2, TL.thr - 1); $("thr").textContent = TL.thr; renderTL(); });
+$("thr-up").addEventListener("click", () => { TL.thr = Math.min(10, TL.thr + 1); $("thr").textContent = TL.thr; renderTL(); });
+$("win").addEventListener("change", e => { TL.win = +e.target.value; renderTL(); });
+$("key").addEventListener("click", () => { TL.key = !TL.key; renderTL(); });
+
+init();
+</script>
+</body>
+</html>

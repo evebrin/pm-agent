@@ -1,0 +1,5032 @@
+{
+ "schema": "pm-agent-trace/1",
+ "run_id": "20261119-014420",
+ "tag": "PMSYNTH-20261119-014420",
+ "seed": 451,
+ "exported_at": "2026-12-03T20:21:28+00:00",
+ "nodes": [
+  {
+   "id": "synthetic",
+   "kind": "step",
+   "label": "Synthetic Data",
+   "agent": "synthetic_data_agent",
+   "does": "Seeds groups, users, CIs and ~200 incidents over 60 days: four planted recurring patterns (a-d), one red herring (e) and background noise. Writes the hidden answer key.",
+   "inputs": "seed",
+   "outputs": "tagged records on the PDI; runs/<id>_answer_key.json",
+   "reads": [],
+   "writes": [
+    "sys_user_group",
+    "sys_user",
+    "sys_user_grmember",
+    "cmdb_ci_*",
+    "incident"
+   ],
+   "method": "seeded random plan (random.Random(seed)); runs as admin for seeding"
+  },
+  {
+   "id": "detect",
+   "kind": "step",
+   "label": "Problem Detection",
+   "agent": "detection_agent",
+   "does": "Groups the run's incidents by CI or service, keeps groups with enough incidents in a short window, clusters each group by text and scores the clusters into problem candidates.",
+   "inputs": "the run's incidents",
+   "outputs": "candidates with confidence, score and incidents",
+   "reads": [
+    "incident",
+    "cmdb_ci"
+   ],
+   "writes": [],
+   "method": "5+ incidents in 14 days on one CI or service; TF-IDF cosine to the cluster centroid (members below 0.1 dropped); confidence from cohesion and purity; score = frequency, impact, affected users"
+  },
+  {
+   "id": "gate1",
+   "kind": "gate",
+   "label": "Gate 1: is this a problem?",
+   "agent": "human",
+   "does": "A person approves, rejects, merges or edits each candidate. Approved candidates become problem records with their incidents linked.",
+   "inputs": "candidate, score, incidents",
+   "outputs": "problem (PRB), incident.parent links",
+   "reads": [],
+   "writes": [
+    "problem",
+    "incident (parent; closed incidents via admin)"
+   ],
+   "choices": [
+    "approve",
+    "reject",
+    "merge into",
+    "edit"
+   ]
+  },
+  {
+   "id": "rca",
+   "kind": "step",
+   "label": "Root Cause Analysis",
+   "agent": "rca_agent",
+   "does": "Gathers evidence (linked incidents and work notes, CI attributes, similar CIs, changes on the CI, time profile) and proposes a root cause and workaround with a confidence.",
+   "inputs": "problem and its linked incidents",
+   "outputs": "root cause, workaround, evidence, confidence",
+   "reads": [
+    "incident",
+    "cmdb_ci",
+    "change_request"
+   ],
+   "writes": [],
+   "method": "5 Whys, or Kepner-Tregoe is / is not when the evidence spans categories; LLM with a rule-based fallback; citations checked against the linked incidents"
+  },
+  {
+   "id": "gate2",
+   "kind": "gate",
+   "label": "Gate 2: accept root cause?",
+   "agent": "human",
+   "does": "A person accepts, edits, sends back or rejects each analysis. Accepted causes are written to the problem, which moves New \u2192 Assess \u2192 Root Cause Analysis.",
+   "inputs": "the analysis",
+   "outputs": "cause_notes, workaround, problem state",
+   "reads": [],
+   "writes": [
+    "problem (via the state API)"
+   ],
+   "choices": [
+    "accept",
+    "edit",
+    "send back",
+    "reject"
+   ]
+  },
+  {
+   "id": "knowledge",
+   "kind": "step",
+   "label": "Known Error & KB",
+   "agent": "knowledge_agent",
+   "does": "Writes a Known Error article from the accepted cause and workaround only, publishes it, marks the problem as a known error and posts the workaround on its open incidents.",
+   "inputs": "accepted cause notes and workaround",
+   "outputs": "published KB article",
+   "reads": [
+    "problem",
+    "kb_knowledge_base"
+   ],
+   "writes": [
+    "kb_knowledge (Known Error template)",
+    "problem",
+    "incident"
+   ],
+   "method": "LLM rewording with a template fallback; no gate (it restates what Gate 2 accepted)"
+  },
+  {
+   "id": "change",
+   "kind": "step",
+   "label": "Change Request",
+   "agent": "change_agent",
+   "does": "Drafts a Normal change for the permanent fix. The change is not created until Gate 3 approves it.",
+   "inputs": "problem with a known error",
+   "outputs": "change draft (fix, plans, risk)",
+   "reads": [
+    "problem",
+    "cmdb_ci"
+   ],
+   "writes": [],
+   "method": "LLM draft with a template fallback"
+  },
+  {
+   "id": "gate3",
+   "kind": "gate",
+   "label": "Gate 3: approve change?",
+   "agent": "human",
+   "does": "A person approves, edits or rejects the draft. Approval creates the change, links it to the problem (Fix in Progress) and records the decision on the change's approval rows.",
+   "inputs": "change draft",
+   "outputs": "change (CHG), approvals",
+   "reads": [],
+   "writes": [
+    "change_request",
+    "problem (rfc, fix notes)",
+    "sysapproval_approver (admin)"
+   ],
+   "choices": [
+    "approve and create",
+    "edit",
+    "reject"
+   ]
+  },
+  {
+   "id": "implement",
+   "kind": "step",
+   "label": "Implement",
+   "agent": "change_agent",
+   "does": "Simulates implementation: Scheduled \u2192 Implement \u2192 Review \u2192 Closed (Successful).",
+   "inputs": "approved change",
+   "outputs": "change closed successful",
+   "reads": [
+    "change_request"
+   ],
+   "writes": [
+    "change_request"
+   ],
+   "method": "part of the change step in the code; shown on its own here"
+  },
+  {
+   "id": "verify",
+   "kind": "step",
+   "label": "Verification window",
+   "agent": "change_agent + synthetic_data_agent",
+   "does": "Seeds the incidents of a post-change window, then checks each problem for recurrence: new incidents on its CI or service, in its main subcategories, textually similar to its own.",
+   "inputs": "changed problems",
+   "outputs": "clean or recurred, with the similar incidents",
+   "reads": [
+    "incident"
+   ],
+   "writes": [
+    "incident (window seeding)"
+   ],
+   "method": "window covers at least 14 days and the pattern's next expected occurrence; TF-IDF similarity"
+  },
+  {
+   "id": "gate4",
+   "kind": "gate",
+   "label": "Gate 4: close problem?",
+   "agent": "human",
+   "does": "A person closes the problem (Resolved \u2192 Closed, open incidents resolved) or keeps it open. Closing despite a recurrence is recorded as an override.",
+   "inputs": "verification result",
+   "outputs": "problem closed or kept open",
+   "reads": [],
+   "writes": [
+    "problem",
+    "incident"
+   ],
+   "choices": [
+    "close",
+    "close (override)",
+    "edit notes",
+    "keep open"
+   ]
+  },
+  {
+   "id": "report",
+   "kind": "step",
+   "label": "Reporting",
+   "agent": "reporting_agent",
+   "does": "Recomputes every number from the PDI and scores the run against the answer key.",
+   "inputs": "the run tag, the answer key",
+   "outputs": "reports/<id>.md and reports/<id>.json",
+   "reads": [
+    "problem",
+    "incident",
+    "kb_knowledge",
+    "change_request",
+    "sys_audit (admin, read-only)"
+   ],
+   "writes": [],
+   "method": "detection precision and recall, RCA accuracy, time in state"
+  }
+ ],
+ "edges": [
+  {
+   "from": "synthetic",
+   "to": "detect",
+   "label": "",
+   "kind": "main"
+  },
+  {
+   "from": "detect",
+   "to": "gate1",
+   "label": "candidates",
+   "kind": "main"
+  },
+  {
+   "from": "gate1",
+   "to": "rca",
+   "label": "approve",
+   "kind": "main"
+  },
+  {
+   "from": "gate1",
+   "to": "end_rejected",
+   "label": "reject",
+   "kind": "alt"
+  },
+  {
+   "from": "gate1",
+   "to": "gate1",
+   "label": "merge",
+   "kind": "alt"
+  },
+  {
+   "from": "rca",
+   "to": "gate2",
+   "label": "analysis",
+   "kind": "main"
+  },
+  {
+   "from": "gate2",
+   "to": "knowledge",
+   "label": "accept",
+   "kind": "main"
+  },
+  {
+   "from": "gate2",
+   "to": "rca",
+   "label": "send back",
+   "kind": "alt"
+  },
+  {
+   "from": "gate2",
+   "to": "end_rejected",
+   "label": "reject",
+   "kind": "alt"
+  },
+  {
+   "from": "knowledge",
+   "to": "change",
+   "label": "known error",
+   "kind": "main"
+  },
+  {
+   "from": "change",
+   "to": "gate3",
+   "label": "draft",
+   "kind": "main"
+  },
+  {
+   "from": "gate3",
+   "to": "implement",
+   "label": "approve",
+   "kind": "main"
+  },
+  {
+   "from": "gate3",
+   "to": "end_rejected",
+   "label": "reject",
+   "kind": "alt"
+  },
+  {
+   "from": "implement",
+   "to": "verify",
+   "label": "",
+   "kind": "main"
+  },
+  {
+   "from": "verify",
+   "to": "gate4",
+   "label": "",
+   "kind": "main"
+  },
+  {
+   "from": "gate4",
+   "to": "report",
+   "label": "close",
+   "kind": "main"
+  },
+  {
+   "from": "gate4",
+   "to": "end_open",
+   "label": "keep open",
+   "kind": "alt"
+  }
+ ],
+ "events": [
+  {
+   "timestamp": "2026-11-19T01:44:20+00:00",
+   "exact": true,
+   "node": "synthetic",
+   "agent": "synthetic_data_agent",
+   "case_id": null,
+   "decision": "seeded",
+   "records": [],
+   "summary": "Seeded 200 incidents, 15 users, 20 CIs (seed 451).",
+   "details": {
+    "counts": {
+     "sys_user_group": 6,
+     "sys_user": 15,
+     "sys_user_grmember": 9,
+     "cmdb_ci_service": 4,
+     "cmdb_ci_server": 7,
+     "cmdb_ci_database": 2,
+     "cmdb_ci_appl": 4,
+     "cmdb_ci_netgear": 3,
+     "incident": 200
+    },
+    "pattern_sizes": {
+     "a": 16,
+     "b": 23,
+     "c": 15,
+     "d": 14,
+     "e": 7
+    }
+   },
+   "seq": 1,
+   "from_node": null
+  },
+  {
+   "timestamp": "2026-11-19T01:46:25+00:00",
+   "exact": false,
+   "node": "detect",
+   "agent": "detection_agent",
+   "case_id": "C1",
+   "decision": "candidate \u00b7 High",
+   "records": [
+    {
+     "table": "incident",
+     "number": "INC0010004"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010005"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010006"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010018"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010019"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010020"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010047"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010048"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010064"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010065"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010066"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010081"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010082"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010091"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010104"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010107"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010108"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010115"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010141"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010142"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010168"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010169"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010172"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010185"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010192"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010194"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010195"
+    }
+   ],
+   "summary": "C1: 27 incidents on mail-01 / Email Service, peak 9 in 14 days, confidence High, score 0.81.",
+   "details": {
+    "title": "Recurring collaboration tools incidents on mail-01 / Email Service (outlook, email, credentials)",
+    "where": "mail-01 / Email Service",
+    "cohesion": 0.43,
+    "purity": 1.0,
+    "score": 0.81,
+    "score_parts": {
+     "frequency": 0.9,
+     "impact": 0.69,
+     "users": 0.87
+    },
+    "peak_14d": 9,
+    "affected_users": 13
+   },
+   "seq": 2,
+   "from_node": null
+  },
+  {
+   "timestamp": "2026-11-19T01:46:25+00:00",
+   "exact": false,
+   "node": "detect",
+   "agent": "detection_agent",
+   "case_id": "C4",
+   "decision": "candidate \u00b7 High",
+   "records": [
+    {
+     "table": "incident",
+     "number": "INC0010030"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010032"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010031"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010033"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010034"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010035"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010036"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010128"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010129"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010130"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010131"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010132"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010133"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010134"
+    }
+   ],
+   "summary": "C4: 14 incidents on payroll-app-01 / Payroll Service, peak 7 in 14 days, confidence High, score 0.69.",
+   "details": {
+    "title": "Recurring internal applications incidents on payroll-app-01 / Payroll Service (payroll, timeout, approvals)",
+    "where": "payroll-app-01 / Payroll Service",
+    "cohesion": 0.63,
+    "purity": 1.0,
+    "score": 0.69,
+    "score_parts": {
+     "frequency": 0.7,
+     "impact": 0.75,
+     "users": 0.53
+    },
+    "peak_14d": 7,
+    "affected_users": 8
+   },
+   "seq": 3,
+   "from_node": null
+  },
+  {
+   "timestamp": "2026-11-19T01:46:25+00:00",
+   "exact": false,
+   "node": "detect",
+   "agent": "detection_agent",
+   "case_id": "C2",
+   "decision": "candidate \u00b7 High",
+   "records": [
+    {
+     "table": "incident",
+     "number": "INC0010025"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010037"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010070"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010072"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010073"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010096"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010100"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010106"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010140"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010144"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010153"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010166"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010174"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010183"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010187"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010198"
+    }
+   ],
+   "summary": "C2: 16 incidents on db-prod-01, peak 7 in 14 days, confidence High, score 0.64.",
+   "details": {
+    "title": "Recurring database incidents on db-prod-01 (slow, database, lookups)",
+    "where": "db-prod-01",
+    "cohesion": 0.46,
+    "purity": 1.0,
+    "score": 0.64,
+    "score_parts": {
+     "frequency": 0.7,
+     "impact": 0.5,
+     "users": 0.8
+    },
+    "peak_14d": 7,
+    "affected_users": 12
+   },
+   "seq": 4,
+   "from_node": null
+  },
+  {
+   "timestamp": "2026-11-19T01:46:25+00:00",
+   "exact": false,
+   "node": "detect",
+   "agent": "detection_agent",
+   "case_id": "C3",
+   "decision": "candidate \u00b7 High",
+   "records": [
+    {
+     "table": "incident",
+     "number": "INC0010055"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010074"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010078"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010083"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010094"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010102"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010111"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010124"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010149"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010160"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010165"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010170"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010176"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010178"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010184"
+    }
+   ],
+   "summary": "C3: 15 incidents on vpn-gw-01 / VPN Service, peak 8 in 14 days, confidence High, score 0.53.",
+   "details": {
+    "title": "Recurring network incidents on vpn-gw-01 / VPN Service (vpn, drops, have)",
+    "where": "vpn-gw-01 / VPN Service",
+    "cohesion": 0.54,
+    "purity": 1.0,
+    "score": 0.53,
+    "score_parts": {
+     "frequency": 0.8,
+     "impact": 0.25,
+     "users": 0.53
+    },
+    "peak_14d": 8,
+    "affected_users": 8
+   },
+   "seq": 5,
+   "from_node": null
+  },
+  {
+   "timestamp": "2026-11-19T01:46:25+00:00",
+   "exact": false,
+   "node": "detect",
+   "agent": "detection_agent",
+   "case_id": "C5",
+   "decision": "candidate \u00b7 High",
+   "records": [
+    {
+     "table": "incident",
+     "number": "INC0010011"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010014"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010039"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010042"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010049"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010061"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010067"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010135"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010146"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010147"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010152"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010164"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010188"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010189"
+    }
+   ],
+   "summary": "C5: 14 incidents on core-sw-01, peak 6 in 14 days, confidence High, score 0.45.",
+   "details": {
+    "title": "Recurring network incidents on core-sw-01 (wi-fi, disconnecting, floor)",
+    "where": "core-sw-01",
+    "cohesion": 0.59,
+    "purity": 1.0,
+    "score": 0.45,
+    "score_parts": {
+     "frequency": 0.6,
+     "impact": 0.29,
+     "users": 0.47
+    },
+    "peak_14d": 6,
+    "affected_users": 7
+   },
+   "seq": 6,
+   "from_node": null
+  },
+  {
+   "timestamp": "2026-11-19T01:46:25+00:00",
+   "exact": false,
+   "node": "detect",
+   "agent": "detection_agent",
+   "case_id": "C6",
+   "decision": "candidate \u00b7 High",
+   "records": [
+    {
+     "table": "incident",
+     "number": "INC0010027"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010043"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010046"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010062"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010112"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010125"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010127"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010137"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010173"
+    }
+   ],
+   "summary": "C6: 9 incidents on crmdb, peak 5 in 14 days, confidence High, score 0.39.",
+   "details": {
+    "title": "Recurring database incidents on crmdb (crmdb, connection, refused)",
+    "where": "crmdb",
+    "cohesion": 0.71,
+    "purity": 1.0,
+    "score": 0.39,
+    "score_parts": {
+     "frequency": 0.5,
+     "impact": 0.25,
+     "users": 0.47
+    },
+    "peak_14d": 5,
+    "affected_users": 7
+   },
+   "seq": 7,
+   "from_node": null
+  },
+  {
+   "timestamp": "2026-11-19T01:46:25+00:00",
+   "exact": false,
+   "node": "detect",
+   "agent": "detection_agent",
+   "case_id": "C7",
+   "decision": "candidate \u00b7 Low",
+   "records": [
+    {
+     "table": "incident",
+     "number": "INC0010143"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010151"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010158"
+    }
+   ],
+   "summary": "C7: 3 incidents on sp-web-01 / SharePoint Online, peak 3 in 14 days, confidence Low, score 0.25.",
+   "details": {
+    "title": "Recurring collaboration tools incidents on sp-web-01 / SharePoint Online (sharepoint, file, old)",
+    "where": "sp-web-01 / SharePoint Online",
+    "cohesion": 0.7,
+    "purity": 0.43,
+    "score": 0.25,
+    "score_parts": {
+     "frequency": 0.3,
+     "impact": 0.25,
+     "users": 0.13
+    },
+    "peak_14d": 3,
+    "affected_users": 2
+   },
+   "seq": 8,
+   "from_node": null
+  },
+  {
+   "timestamp": "2026-11-19T01:46:55+00:00",
+   "exact": true,
+   "node": "gate1",
+   "agent": "human: brinleyeverson",
+   "case_id": "C1",
+   "decision": "approve",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040001"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010004"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010005"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010006"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010018"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010019"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010020"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010047"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010048"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010064"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010065"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010066"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010081"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010082"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010091"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010104"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010107"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010108"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010115"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010141"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010142"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010168"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010169"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010172"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010185"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010192"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010194"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010195"
+    }
+   ],
+   "summary": "Gate 1 approve C1: problem PRB0040001 opened, 27 incidents linked.",
+   "details": {
+    "linked": {
+     "service_account": 4,
+     "admin_closed_incident": 23
+    },
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 9,
+   "from_node": "detect"
+  },
+  {
+   "timestamp": "2026-11-19T01:47:00+00:00",
+   "exact": true,
+   "node": "gate1",
+   "agent": "human: brinleyeverson",
+   "case_id": "C4",
+   "decision": "approve",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040002"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010030"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010032"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010031"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010033"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010034"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010035"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010036"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010128"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010129"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010130"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010131"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010132"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010133"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010134"
+    }
+   ],
+   "summary": "Gate 1 approve C4: problem PRB0040002 opened, 14 incidents linked.",
+   "details": {
+    "linked": {
+     "service_account": 0,
+     "admin_closed_incident": 14
+    },
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 10,
+   "from_node": "detect"
+  },
+  {
+   "timestamp": "2026-11-19T01:47:03+00:00",
+   "exact": true,
+   "node": "gate1",
+   "agent": "human: brinleyeverson",
+   "case_id": "C2",
+   "decision": "approve",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040003"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010025"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010037"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010070"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010072"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010073"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010096"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010100"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010106"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010140"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010144"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010153"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010166"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010174"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010183"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010187"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010198"
+    }
+   ],
+   "summary": "Gate 1 approve C2: problem PRB0040003 opened, 16 incidents linked.",
+   "details": {
+    "linked": {
+     "service_account": 3,
+     "admin_closed_incident": 13
+    },
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 11,
+   "from_node": "detect"
+  },
+  {
+   "timestamp": "2026-11-19T01:47:07+00:00",
+   "exact": true,
+   "node": "gate1",
+   "agent": "human: brinleyeverson",
+   "case_id": "C3",
+   "decision": "approve",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040004"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010055"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010074"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010078"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010083"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010094"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010102"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010111"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010124"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010149"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010160"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010165"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010170"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010176"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010178"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010184"
+    }
+   ],
+   "summary": "Gate 1 approve C3: problem PRB0040004 opened, 15 incidents linked.",
+   "details": {
+    "linked": {
+     "service_account": 1,
+     "admin_closed_incident": 14
+    },
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 12,
+   "from_node": "detect"
+  },
+  {
+   "timestamp": "2026-11-19T01:47:09+00:00",
+   "exact": true,
+   "node": "gate1",
+   "agent": "human: brinleyeverson",
+   "case_id": "C5",
+   "decision": "approve",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040005"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010011"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010014"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010039"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010042"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010049"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010061"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010067"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010135"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010146"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010147"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010152"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010164"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010188"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010189"
+    }
+   ],
+   "summary": "Gate 1 approve C5: problem PRB0040005 opened, 14 incidents linked.",
+   "details": {
+    "linked": {
+     "service_account": 2,
+     "admin_closed_incident": 12
+    },
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 13,
+   "from_node": "detect"
+  },
+  {
+   "timestamp": "2026-11-19T01:47:22+00:00",
+   "exact": true,
+   "node": "gate1",
+   "agent": "human: brinleyeverson",
+   "case_id": "C6",
+   "decision": "approve",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040006"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010027"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010043"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010046"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010062"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010112"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010125"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010127"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010137"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010173"
+    }
+   ],
+   "summary": "Gate 1 approve C6: problem PRB0040006 opened, 9 incidents linked.",
+   "details": {
+    "linked": {
+     "service_account": 0,
+     "admin_closed_incident": 9
+    },
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 14,
+   "from_node": "detect"
+  },
+  {
+   "timestamp": "2026-11-19T01:47:27+00:00",
+   "exact": true,
+   "node": "gate1",
+   "agent": "human: brinleyeverson",
+   "case_id": "C7",
+   "decision": "reject",
+   "records": [],
+   "summary": "Gate 1 reject C7: no problem opened.",
+   "details": {
+    "linked": null,
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 15,
+   "from_node": "detect"
+  },
+  {
+   "timestamp": "2026-11-19T01:48:56+00:00",
+   "exact": false,
+   "node": "rca",
+   "agent": "rca_agent",
+   "case_id": "C1",
+   "decision": "analysed \u00b7 High",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040001"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010004"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010005"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010006"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010018"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010020"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010048"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010065"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010066"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010081"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010169"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010172"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010192"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010195"
+    }
+   ],
+   "summary": "PRB0040001: Kepner-Tregoe (llm anthropic claude-sonnet-4-6), confidence High. The CERT-RENEW-WEEKLY job (scheduled Sunday ~23:00) successfully writes a new TLS certificate to disk but does not include a post-renewal step to reload or restart the Mail Auth Proxy on mail-01. As a result, the proxy c",
+   "details": {
+    "method": "Kepner-Tregoe",
+    "method_reason": "incidents span 2 subcategories (calendar, email)",
+    "root_cause": "The CERT-RENEW-WEEKLY job (scheduled Sunday ~23:00) successfully writes a new TLS certificate to disk but does not include a post-renewal step to reload or restart the Mail Auth Proxy on mail-01. As a result, the proxy continues to serve the now-expired or replaced old certificate every Monday morning, causing authentication and trust failures for all email clients until the proxy is manually restarted.",
+    "workaround": "When Monday-morning email authentication failures are reported, operators should immediately restart the Mail Auth Proxy service on mail-01 (e.g., 'systemctl restart mail-auth-proxy' or equivalent). This forces the proxy to load the current certificate from disk and restores authentication within minutes. A monitoring alert should be added to detect proxy certificate mismatch after the Sunday CERT-RENEW-WEEKLY job completes, so the restart can be performed proactively before users are impacted.",
+    "whys": [
+     "Why do users experience authentication failures and certificate-not-trusted errors on mail-01 every Monday morning? Because the Mail Auth Proxy is still presenting the old TLS certificate after the weekly renewal job runs.",
+     "Why is the old certificate still being presented? Because the CERT-RENEW-WEEKLY scheduled job (runs Sunday ~23:00) successfully renews the certificate on disk but does not reload or restart the Mail Auth Proxy service.",
+     "Why does the proxy not pick up the new certificate? Because the renewal job lacks a post-renewal hook or service-reload step to signal the proxy to load the newly written certificate.",
+     "Why does restarting the proxy fix it? Because a manual restart forces the proxy to re-read the certificate from disk, confirming the certificate file itself is valid and the only gap is the missing reload trigger."
+    ],
+    "is_is_not": {
+     "what": {
+      "is": "Email authentication failures, certificate-not-trusted errors, and repeated credential prompts on mail-01 (subcategory: email, priority 2); resolved by restarting the Mail Auth Proxy",
+      "is_not": "Calendar sync issues (different subcategory, different close code, resolved by re-adding device account, not proxy restart); no similar pattern on sp-web-01 or db-prod-01"
+     },
+     "where": {
+      "is": "Exclusively on mail-01 (Mail Auth Proxy component); affects all email clients (Outlook desktop, mobile mail app, web login)",
+      "is_not": "Not on any other CI in the same class; not on the certificate storage layer (renewal log shows success); not a network or firewall issue"
+     },
+     "when": {
+      "is": "Monday mornings (13:00\u201318:00 UTC), recurring weekly from 2026-09-21 to 2026-11-16; 23 of 27 incidents opened on a Monday, consistent with the Sunday 23:00 CERT-RENEW-WEEKLY job running overnight",
+      "is_not": "Not on other weekdays (only 2 Thursday and 1 Sunday and 1 Friday incident, all calendar subcategory or isolated); not triggered by changes (0 changes on CI in window); not end-of-month"
+     },
+     "extent": {
+      "is": "27 incidents over ~8 weeks, 13 affected users, 20 resolved via workaround (proxy restart), recurring every week without permanent fix",
+      "is_not": "Not a total mail service outage; not affecting all users simultaneously; not escalating in severity over time (consistently priority 2)"
+     }
+    },
+    "confidence_reason": "The mechanism is explicitly documented in the notes of at least 10 incidents (old certificate after Sunday CERT-RENEW-WEEKLY job, proxy not reloaded), the Monday-morning timing perfectly matches the Sunday-night job schedule across 8 consecutive weeks (23/27 incidents on Monday), and the consistent workaround (proxy restart) confirms the proxy reload is the missing step. More than 3 incidents directly cite the same cause."
+   },
+   "seq": 16,
+   "from_node": "gate1"
+  },
+  {
+   "timestamp": "2026-11-19T01:48:57+00:00",
+   "exact": true,
+   "node": "gate2",
+   "agent": "human: brinleyeverson",
+   "case_id": "C1",
+   "decision": "accept",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040001"
+    }
+   ],
+   "summary": "Gate 2 accept for PRB0040001: problem moved to Root Cause Analysis.",
+   "details": {
+    "confidence": "High",
+    "engine": "llm anthropic claude-sonnet-4-6",
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 17,
+   "from_node": "rca"
+  },
+  {
+   "timestamp": "2026-11-19T01:49:20+00:00",
+   "exact": false,
+   "node": "rca",
+   "agent": "rca_agent",
+   "case_id": "C4",
+   "decision": "analysed \u00b7 High",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040002"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010034"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010036"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010130"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010131"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010033"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010031"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010128"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010132"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010134"
+    }
+   ],
+   "summary": "PRB0040002: 5 Whys (llm anthropic claude-sonnet-4-6), confidence High. The PAYROLL-MONTHEND batch job holds exclusive database locks for several hours on the last business day of each month, directly contending with interactive user sessions on payroll-app-01. Because no resource isolation,",
+   "details": {
+    "method": "5 Whys",
+    "method_reason": "single CI and subcategory, clue 'batch' in 100% of notes",
+    "root_cause": "The PAYROLL-MONTHEND batch job holds exclusive database locks for several hours on the last business day of each month, directly contending with interactive user sessions on payroll-app-01. Because no resource isolation, lock-timeout policy, or off-hours scheduling exists to separate batch and interactive workloads, all user-facing operations (approvals, timesheet submissions, screen rendering) time out until the batch completes.",
+    "workaround": "Advise affected users to wait until the PAYROLL-MONTHEND batch completes (typically by 23:30 UTC) before retrying approvals, timesheet submissions, or any other payroll transactions. Operations teams should monitor batch completion and send a broadcast notification when the system is clear. As an interim measure, consider manually deferring or throttling the batch start time to after 23:00 UTC on month-end days to reduce overlap with peak interactive usage, pending a permanent fix.",
+    "whys": [
+     "Why 1 \u2014 Why are payroll users experiencing timeouts, screen freezes, and submission failures on payroll-app-01? Because the application becomes unresponsive during the 22:00\u201323:30 UTC window on the last business day of each month.",
+     "Why 2 \u2014 Why does the application become unresponsive during that window? Because the PAYROLL-MONTHEND batch job, which starts at 17:00, holds long-running locks on the payroll database during that period (INC0010034, INC0010036, INC0010130, INC0010131).",
+     "Why 3 \u2014 Why do the database locks block interactive user sessions? Because the batch job and interactive user transactions compete for the same database resources with no resource isolation or lock-timeout strategy that would protect interactive sessions.",
+     "Why 4 \u2014 Why is there no resource isolation between the batch job and interactive sessions? Because the PAYROLL-MONTHEND batch was not designed or scheduled to run in a maintenance window separate from business hours, and no connection/resource governor limits have been applied to prevent it from starving interactive workloads.",
+     "Why 5 \u2014 Why has this design gap not been corrected? Because the recurring pattern (confirmed across at least two consecutive month-ends, September 30 and October 30) has been resolved each time by waiting for the batch to finish ('Resolved \u2013 Fixed Without Action') rather than by addressing the underlying scheduling and resource-contention design."
+    ],
+    "is_is_not": null,
+    "confidence_reason": "All 14 incidents occur exclusively on the last business day of the month in the 22:00\u201323:30 UTC window; at least 4 incident notes explicitly name the PAYROLL-MONTHEND batch and its database locks as the cause (INC0010034, INC0010036, INC0010130, INC0010131); multiple additional notes confirm recovery only after the batch finishes (INC0010033, INC0010035, INC0010129, INC0010133); the pattern repeats identically across two separate month-ends with zero incidents on any other day."
+   },
+   "seq": 18,
+   "from_node": "gate1"
+  },
+  {
+   "timestamp": "2026-11-19T01:49:21+00:00",
+   "exact": true,
+   "node": "gate2",
+   "agent": "human: brinleyeverson",
+   "case_id": "C4",
+   "decision": "accept",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040002"
+    }
+   ],
+   "summary": "Gate 2 accept for PRB0040002: problem moved to Root Cause Analysis.",
+   "details": {
+    "confidence": "High",
+    "engine": "llm anthropic claude-sonnet-4-6",
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 19,
+   "from_node": "rca"
+  },
+  {
+   "timestamp": "2026-11-19T01:50:12+00:00",
+   "exact": false,
+   "node": "rca",
+   "agent": "rca_agent",
+   "case_id": "C2",
+   "decision": "analysed \u00b7 High",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040003"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010025"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010037"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010070"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010072"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010073"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010096"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010100"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010106"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010140"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010144"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010153"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010166"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010174"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010183"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010187"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010198"
+    }
+   ],
+   "summary": "PRB0040003: Kepner-Tregoe (llm anthropic claude-sonnet-4-6), confidence High. The server migration left db-prod-01 without a functioning PostgreSQL log-rotation mechanism (logrotate or postgresql.conf log_rotation settings). As a result, /data/pg_log grows unboundedly until the /data filesystem is",
+   "details": {
+    "method": "Kepner-Tregoe",
+    "method_reason": "incidents span 2 subcategories (db_performance, query_issue)",
+    "root_cause": "The server migration left db-prod-01 without a functioning PostgreSQL log-rotation mechanism (logrotate or postgresql.conf log_rotation settings). As a result, /data/pg_log grows unboundedly until the /data filesystem is exhausted, at which point PostgreSQL degrades severely and queries time out.",
+    "workaround": "When slow-query or disk-full symptoms appear on db-prod-01, operators should SSH to the server and manually delete or compress aged log files under /data/pg_log (e.g., 'find /data/pg_log -name \"*.log\" -mtime +7 -delete'), then verify with 'df -h /data' that utilisation has dropped below 80% before confirming recovery. This must be repeated every few days until automated log rotation is permanently restored.",
+    "whys": [
+     "Why are database queries slow / timing out on db-prod-01? Because the /data filesystem repeatedly fills to 90\u201397% capacity, starving PostgreSQL of the space it needs to write temporary files and WAL segments.",
+     "Why does /data fill up? Because the /data/pg_log directory grows unboundedly, accumulating tens of gigabytes of PostgreSQL log files (observed at 29 GB in INC0010070 and 31 GB in INC0010072).",
+     "Why does pg_log grow without bound? Because log rotation is not running on db-prod-01 \u2014 multiple incidents note 'no rotation seems to run on db-prod-01 since the migration' (INC0010073, INC0010096, INC0010144, INC0010166, INC0010198).",
+     "Why is log rotation absent? Because the server migration left db-prod-01 without a functioning log-rotation configuration (e.g., logrotate cron job or pg_log rotation settings in postgresql.conf were not carried over or enabled post-migration).",
+     "Why does the problem recur after each workaround? Because the workaround only manually purges old log files without restoring automated rotation, so the directory refills within days."
+    ],
+    "is_is_not": {
+     "what": {
+      "is": "Slow/unresponsive PostgreSQL queries and disk-full alerts on db-prod-01, caused by /data/pg_log consuming all available space on the /data filesystem",
+      "is_not": "Query plan regressions, index corruption, hardware failure, network issues, or disk problems on any other server or filesystem"
+     },
+     "where": {
+      "is": "Exclusively on db-prod-01, /data filesystem, /data/pg_log directory",
+      "is_not": "Any other CI, database server, or filesystem partition (no same-class CIs are affected; no other subcategories on this CI are linked)"
+     },
+     "when": {
+      "is": "Continuously and repeatedly from 2026-09-30 through 2026-11-17 (16 incidents over ~7 weeks); incidents occur on all days of the week and between 14:00\u201321:00 UTC, with no single day or time pattern \u2014 recurrence is driven by log accumulation rate, not a scheduled event",
+      "is_not": "Before the server migration (implied by 'since the migration' notes); not tied to a specific day of week, batch job window, or business-hours pattern"
+     },
+     "extent": {
+      "is": "16 incidents, 12 affected users, all resolved only by manual log purge (workaround); /data reaches 92\u201397% utilisation before each incident; pg_log directory observed at 29\u201331 GB and growing",
+      "is_not": "Data loss, database corruption, or permanent outage; no changes recorded on the CI in the window; no escalation beyond Priority 3"
+     }
+    },
+    "confidence_reason": "The cause is directly and consistently stated across the majority of incidents: every single incident resolves when log files are manually purged (15 of 16 close notes reference this), and at least 5 incidents (INC0010073, INC0010096, INC0010144, INC0010166, INC0010198) explicitly name missing log rotation since the migration as the mechanism. Disk-usage figures in INC0010070 and INC0010072 corroborate the log directory size. No alternative cause appears anywhere in the evidence."
+   },
+   "seq": 20,
+   "from_node": "gate1"
+  },
+  {
+   "timestamp": "2026-11-19T01:50:13+00:00",
+   "exact": true,
+   "node": "gate2",
+   "agent": "human: brinleyeverson",
+   "case_id": "C2",
+   "decision": "accept",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040003"
+    }
+   ],
+   "summary": "Gate 2 accept for PRB0040003: problem moved to Root Cause Analysis.",
+   "details": {
+    "confidence": "High",
+    "engine": "llm anthropic claude-sonnet-4-6",
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 21,
+   "from_node": "rca"
+  },
+  {
+   "timestamp": "2026-11-19T01:50:40+00:00",
+   "exact": false,
+   "node": "rca",
+   "agent": "rca_agent",
+   "case_id": "C3",
+   "decision": "analysed \u00b7 High",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040004"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010055"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010074"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010078"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010083"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010094"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010102"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010111"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010124"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010149"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010160"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010165"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010170"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010176"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010178"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010184"
+    }
+   ],
+   "summary": "PRB0040004: 5 Whys (llm anthropic claude-sonnet-4-6), confidence High. A known dead-peer-detection timer bug in firmware version 7.2.x causes vpn-gw-01 to incorrectly terminate VPN tunnels after approximately 60 minutes. The bug has not been remediated because vpn-gw-01 has not been upgrade",
+   "details": {
+    "method": "5 Whys",
+    "method_reason": "single CI and subcategory, clue 'user' in 67% of notes",
+    "root_cause": "A known dead-peer-detection timer bug in firmware version 7.2.x causes vpn-gw-01 to incorrectly terminate VPN tunnels after approximately 60 minutes. The bug has not been remediated because vpn-gw-01 has not been upgraded to a fixed firmware version (7.4.0 or later), unlike vpn-gw-02 which runs 7.4.0 and is unaffected.",
+    "workaround": "Migrate affected users from vpn-gw-01 to vpn-gw-02 (firmware 7.4.0) until vpn-gw-01 is upgraded to a firmware version that resolves the dead-peer-detection timer bug (7.4.0 or later per vendor guidance). This workaround has been confirmed effective across multiple incidents.",
+    "whys": [
+     "Why are VPN tunnels dropping repeatedly on vpn-gw-01? Because users connected to vpn-gw-01 experience tunnel disconnections approximately every 60 minutes (INC0010055, INC0010111, INC0010165, INC0010176, INC0010184).",
+     "Why do tunnels drop after approximately 60 minutes? Because the dead-peer-detection (DPD) timer is misfiring and terminating active sessions prematurely, as noted in vendor advisories referenced in INC0010074, INC0010102, INC0010124.",
+     "Why is the DPD timer misfiring? Because vpn-gw-01 is running firmware version 7.2.1, which contains a known dead-peer-detection timer bug present in all 7.2.x releases according to the vendor advisory.",
+     "Why is vpn-gw-01 still on firmware 7.2.1? Because no firmware upgrade change has been applied to vpn-gw-01 (changes_on_ci_in_window = 0), despite the bug being fixed in later releases such as 7.4.0 running on vpn-gw-02.",
+     "Why does vpn-gw-02 not exhibit the same problem? Because vpn-gw-02 runs firmware 7.4.0, which does not contain the DPD timer bug \u2014 users migrated to vpn-gw-02 report no drops (INC0010078, INC0010083, INC0010094, INC0010149, INC0010160, INC0010170, INC0010178)."
+    ],
+    "is_is_not": null,
+    "confidence_reason": "The root cause is supported by all 15 incidents linked to vpn-gw-01: five incidents explicitly note firmware 7.2.1 and ~60-minute tunnel drops (INC0010055, INC0010111, INC0010165, INC0010176, INC0010184), three cite the vendor advisory identifying a DPD timer bug in 7.2.x (INC0010074, INC0010102, INC0010124), and six confirm that migrating users to vpn-gw-02 (firmware 7.4.0) eliminates the drops (INC0010078, INC0010083, INC0010094, INC0010149, INC0010160, INC0010170, INC0010178). No changes were made to vpn-gw-01 during the window, ruling out a recent configuration change as a cause."
+   },
+   "seq": 22,
+   "from_node": "gate1"
+  },
+  {
+   "timestamp": "2026-11-19T01:50:41+00:00",
+   "exact": true,
+   "node": "gate2",
+   "agent": "human: brinleyeverson",
+   "case_id": "C3",
+   "decision": "accept",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040004"
+    }
+   ],
+   "summary": "Gate 2 accept for PRB0040004: problem moved to Root Cause Analysis.",
+   "details": {
+    "confidence": "High",
+    "engine": "llm anthropic claude-sonnet-4-6",
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 23,
+   "from_node": "rca"
+  },
+  {
+   "timestamp": "2026-11-19T01:51:29+00:00",
+   "exact": false,
+   "node": "rca",
+   "agent": "rca_agent",
+   "case_id": "C5",
+   "decision": "analysed \u00b7 Medium",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040005"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010011"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010014"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010039"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010049"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010067"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010146"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010147"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010164"
+    }
+   ],
+   "summary": "PRB0040005: Kepner-Tregoe (llm anthropic claude-sonnet-4-6), confidence Medium. Firmware version 16.12.4 on core-sw-01 appears to cause intermittent PoE or uplink port instability during the afternoon/evening load window (15:00\u201320:00 UTC), causing connected access points to drop wireless clients; th",
+   "details": {
+    "method": "Kepner-Tregoe",
+    "method_reason": "incidents span 2 subcategories (dns, wireless)",
+    "root_cause": "Firmware version 16.12.4 on core-sw-01 appears to cause intermittent PoE or uplink port instability during the afternoon/evening load window (15:00\u201320:00 UTC), causing connected access points to drop wireless clients; the same CI class running different firmware versions has no linked incidents, isolating the defect to this firmware build.",
+    "workaround": "When wireless disconnections are reported on the 2nd floor or Meeting Room B, operators should reboot the affected access point(s) connected to core-sw-01 to restore connectivity. For DNS resolution failures, instruct users to flush their local DNS cache (e.g., 'ipconfig /flushdns'). Proactively monitor core-sw-01 port/PoE status during the 15:00\u201320:00 UTC window and consider scheduling a preventive AP reboot or PoE port cycle on core-sw-01 ports serving those APs until a firmware upgrade can be tested and applied.",
+    "whys": [
+     "Why do wireless incidents recur on core-sw-01? Because access points repeatedly lose connectivity and require a reboot to restore service, indicating the APs are not maintaining a stable uplink to core-sw-01.",
+     "Why do the APs require repeated reboots rather than staying stable? Because the fix is consistently 'Resolved \u2013 Fixed Without Action' via reboot, suggesting the root device (core-sw-01) is periodically dropping or degrading the PoE/uplink port state that feeds the APs.",
+     "Why does core-sw-01 degrade AP uplinks intermittently in the 15:00\u201320:00 UTC window? Because no changes were made to the CI, yet the pattern is time-bounded and device-specific, pointing to a firmware-level instability (core-sw-01 runs firmware 16.12.4) causing periodic port or PoE resets under load.",
+     "Why is this not seen on vpn-gw-01 or vpn-gw-02? Because those CIs run different firmware versions (7.2.1 / 7.4.0) and have zero incidents linked to this problem, isolating the fault to core-sw-01's firmware version 16.12.4."
+    ],
+    "is_is_not": {
+     "what": {
+      "is": "Wireless disconnections (and secondary DNS resolution failures) on core-sw-01; resolved temporarily by rebooting the access point or flushing DNS cache on the client",
+      "is_not": "Failures on vpn-gw-01 or vpn-gw-02 (same CI class, different firmware); wired connectivity issues; incidents outside the wireless/dns subcategories on this CI"
+     },
+     "where": {
+      "is": "2nd floor and Meeting Room B served by access points uplinked to core-sw-01",
+      "is_not": "Other floors, other switches, or other network segments not served by core-sw-01"
+     },
+     "when": {
+      "is": "Between 15:00\u201320:00 UTC across multiple weekdays (Mon, Sat most frequent); recurring since 2026-09-23 through 2026-11-15; no correlation to last business day of month",
+      "is_not": "Outside the 15:00\u201320:00 UTC window; not tied to a specific single day of the week; not triggered by a recorded change event (changes_on_ci_in_window = 0)"
+     },
+     "extent": {
+      "is": "14 incidents over ~8 weeks; 7 affected users; 8 wireless incidents all closed by AP reboot; 5 DNS incidents all closed by client-side DNS flush; moderate priority (P3\u2013P4)",
+      "is_not": "Not a total outage; not affecting all users simultaneously; not escalating in severity over time; not impacting the switch's own management plane visibly"
+     }
+    },
+    "confidence_reason": "The time-window pattern and device isolation are consistent across all 14 incidents, and the AP-reboot workaround is uniform across 8 wireless incidents (INC0010011, INC0010014, INC0010039, INC0010049, INC0010067, INC0010146, INC0010147, INC0010164). However, no diagnostic notes explicitly confirm a PoE reset or firmware bug log; the firmware hypothesis is inferred by elimination (no changes, no other CI affected). A firmware defect is the most parsimonious explanation but has not been confirmed by vendor advisory or switch logs in the provided evidence."
+   },
+   "seq": 24,
+   "from_node": "gate1"
+  },
+  {
+   "timestamp": "2026-11-19T01:51:30+00:00",
+   "exact": true,
+   "node": "gate2",
+   "agent": "human: brinleyeverson",
+   "case_id": "C5",
+   "decision": "accept",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040005"
+    }
+   ],
+   "summary": "Gate 2 accept for PRB0040005: problem moved to Root Cause Analysis.",
+   "details": {
+    "confidence": "Medium",
+    "engine": "llm anthropic claude-sonnet-4-6",
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 25,
+   "from_node": "rca"
+  },
+  {
+   "timestamp": "2026-11-19T01:51:53+00:00",
+   "exact": false,
+   "node": "rca",
+   "agent": "rca_agent",
+   "case_id": "C6",
+   "decision": "analysed \u00b7 Medium",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040006"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010027"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010043"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010046"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010062"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010112"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010125"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010127"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010137"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010173"
+    }
+   ],
+   "summary": "PRB0040006: 5 Whys (llm anthropic claude-sonnet-4-6), confidence Medium. The crmdb connection pool repeatedly enters a state where it stops accepting connections and has no automatic recovery mechanism, requiring a manual restart every time. The specific trigger causing the pool to fail (e.g.",
+   "details": {
+    "method": "5 Whys",
+    "method_reason": "single CI and subcategory, clue 'connection' in 100% of notes",
+    "root_cause": "The crmdb connection pool repeatedly enters a state where it stops accepting connections and has no automatic recovery mechanism, requiring a manual restart every time. The specific trigger causing the pool to fail (e.g., connection leak, pool exhaustion, or process crash) cannot be determined from the available evidence, but the consistent resolution pattern confirms the connection pool as the failing component.",
+    "workaround": "When 'connection refused' errors are reported on crmdb, operators should immediately restart the database connection pool service. Given the recurrence pattern (multiple times per week, typically between 15:00\u201321:00 UTC), a proactive monitoring alert on connection pool health or connection count thresholds should be configured to trigger an automated restart or page on-call staff before users are impacted.",
+    "whys": [
+     "Why 1: Why are CRM users unable to connect to crmdb? Because every incident reports 'connection refused' on the crmdb database CI, indicating the database is not accepting new connections.",
+     "Why 2: Why is crmdb not accepting new connections? Because restarting the connection pool resolves the issue every single time (9/9 incidents closed as 'Resolved \u2013 Fixed Without Action' after a pool restart), indicating the connection pool process is the failing component.",
+     "Why 3: Why does the connection pool stop accepting connections? Because it is not recovering on its own and requires a manual restart each time, suggesting the pool exhausts its available connections or enters a hung/crashed state without automatic recovery.",
+     "Why 4: Why does the connection pool exhaust or hang without self-recovery? The incident notes contain no detail on pool configuration, connection limits, or leak sources; the evidence does not reveal the specific trigger (e.g., connection leak, misconfigured max-connections, or missing health-check/restart policy).",
+     "Why 5: Why is there no automatic recovery? No evidence of a watchdog, health-check, or auto-restart mechanism is present in the data; the pool must be manually restarted each time, confirming the absence of a self-healing configuration."
+    ],
+    "is_is_not": null,
+    "confidence_reason": "All 9 incidents are consistently resolved by restarting the connection pool, strongly implicating the pool as the proximate cause (supporting High confidence on that layer). However, the incident notes are uniformly terse ('Connection pool restarted.') and provide no diagnostic detail about why the pool fails, preventing identification of the deeper root cause mechanism. Confidence is therefore Medium rather than High."
+   },
+   "seq": 26,
+   "from_node": "gate1"
+  },
+  {
+   "timestamp": "2026-11-19T01:51:54+00:00",
+   "exact": true,
+   "node": "gate2",
+   "agent": "human: brinleyeverson",
+   "case_id": "C6",
+   "decision": "accept",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040006"
+    }
+   ],
+   "summary": "Gate 2 accept for PRB0040006: problem moved to Root Cause Analysis.",
+   "details": {
+    "confidence": "Medium",
+    "engine": "llm anthropic claude-sonnet-4-6",
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 27,
+   "from_node": "rca"
+  },
+  {
+   "timestamp": "2026-11-19T01:57:35+00:00",
+   "exact": true,
+   "node": "knowledge",
+   "agent": "pm_agent_svc",
+   "case_id": "C1",
+   "decision": "published",
+   "records": [
+    {
+     "table": "kb_knowledge",
+     "number": "KB0010001"
+    },
+    {
+     "table": "problem",
+     "number": "PRB0040001"
+    }
+   ],
+   "summary": "Known error article KB0010001 published for PRB0040001.",
+   "details": {
+    "open_incidents_noted": [
+     "INC0010194",
+     "INC0010192",
+     "INC0010195"
+    ]
+   },
+   "seq": 28,
+   "from_node": "gate2"
+  },
+  {
+   "timestamp": "2026-11-19T01:57:42+00:00",
+   "exact": true,
+   "node": "knowledge",
+   "agent": "pm_agent_svc",
+   "case_id": "C4",
+   "decision": "published",
+   "records": [
+    {
+     "table": "kb_knowledge",
+     "number": "KB0010002"
+    },
+    {
+     "table": "problem",
+     "number": "PRB0040002"
+    }
+   ],
+   "summary": "Known error article KB0010002 published for PRB0040002.",
+   "details": {
+    "open_incidents_noted": []
+   },
+   "seq": 29,
+   "from_node": "gate2"
+  },
+  {
+   "timestamp": "2026-11-19T01:57:47+00:00",
+   "exact": true,
+   "node": "knowledge",
+   "agent": "pm_agent_svc",
+   "case_id": "C2",
+   "decision": "published",
+   "records": [
+    {
+     "table": "kb_knowledge",
+     "number": "KB0010003"
+    },
+    {
+     "table": "problem",
+     "number": "PRB0040003"
+    }
+   ],
+   "summary": "Known error article KB0010003 published for PRB0040003.",
+   "details": {
+    "open_incidents_noted": [
+     "INC0010198"
+    ]
+   },
+   "seq": 30,
+   "from_node": "gate2"
+  },
+  {
+   "timestamp": "2026-11-19T01:57:53+00:00",
+   "exact": true,
+   "node": "knowledge",
+   "agent": "pm_agent_svc",
+   "case_id": "C3",
+   "decision": "published",
+   "records": [
+    {
+     "table": "kb_knowledge",
+     "number": "KB0010004"
+    },
+    {
+     "table": "problem",
+     "number": "PRB0040004"
+    }
+   ],
+   "summary": "Known error article KB0010004 published for PRB0040004.",
+   "details": {
+    "open_incidents_noted": []
+   },
+   "seq": 31,
+   "from_node": "gate2"
+  },
+  {
+   "timestamp": "2026-11-19T01:58:00+00:00",
+   "exact": true,
+   "node": "knowledge",
+   "agent": "pm_agent_svc",
+   "case_id": "C5",
+   "decision": "published",
+   "records": [
+    {
+     "table": "kb_knowledge",
+     "number": "KB0010005"
+    },
+    {
+     "table": "problem",
+     "number": "PRB0040005"
+    }
+   ],
+   "summary": "Known error article KB0010005 published for PRB0040005.",
+   "details": {
+    "open_incidents_noted": []
+   },
+   "seq": 32,
+   "from_node": "gate2"
+  },
+  {
+   "timestamp": "2026-11-19T01:58:04+00:00",
+   "exact": true,
+   "node": "knowledge",
+   "agent": "pm_agent_svc",
+   "case_id": "C6",
+   "decision": "published",
+   "records": [
+    {
+     "table": "kb_knowledge",
+     "number": "KB0010006"
+    },
+    {
+     "table": "problem",
+     "number": "PRB0040006"
+    }
+   ],
+   "summary": "Known error article KB0010006 published for PRB0040006.",
+   "details": {
+    "open_incidents_noted": []
+   },
+   "seq": 33,
+   "from_node": "gate2"
+  },
+  {
+   "timestamp": "2026-11-19T02:00:55+00:00",
+   "exact": false,
+   "node": "change",
+   "agent": "change_agent",
+   "case_id": "C1",
+   "decision": "draft \u00b7 risk Low",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040001"
+    }
+   ],
+   "summary": "Change draft for PRB0040001: The CERT-RENEW-WEEKLY scheduled job on mail-01 will be updated to include a post-renewal step that automatically restarts the Mail Auth Proxy service after writing the new TLS certificate to disk. A m",
+   "details": {
+    "fix_summary": "The CERT-RENEW-WEEKLY scheduled job on mail-01 will be updated to include a post-renewal step that automatically restarts the Mail Auth Proxy service after writing the new TLS certificate to disk. A monitoring alert will also be added to detect certificate mismatch on the Mail Auth Proxy following each Sunday renewal run.",
+    "risk": "Low",
+    "engine": "llm anthropic claude-sonnet-4-6"
+   },
+   "seq": 34,
+   "from_node": "knowledge"
+  },
+  {
+   "timestamp": "2026-11-19T02:00:56+00:00",
+   "exact": true,
+   "node": "gate3",
+   "agent": "human: brinleyeverson",
+   "case_id": "C1",
+   "decision": "approve",
+   "records": [
+    {
+     "table": "change_request",
+     "number": "CHG0030001"
+    },
+    {
+     "table": "problem",
+     "number": "PRB0040001"
+    }
+   ],
+   "summary": "Gate 3 approve for PRB0040001: change CHG0030001 created; approval rounds assignment group (Sam Okafor), CAB (Bernard Laboy).",
+   "details": {
+    "approvals": [
+     {
+      "round": "assignment group",
+      "approval": "269a6e8f47ac93104757d879316d43a6",
+      "approver": "Sam Okafor",
+      "group": "[PMSYNTH] Messaging"
+     },
+     {
+      "round": "CAB",
+      "approval": "00aaa2cf47ac93104757d879316d43fb",
+      "approver": "Bernard Laboy",
+      "group": "CAB Approval"
+     }
+    ],
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 35,
+   "from_node": "change"
+  },
+  {
+   "timestamp": "2026-11-19T02:03:36+00:00",
+   "exact": true,
+   "node": "implement",
+   "agent": "change_agent",
+   "case_id": "C1",
+   "decision": "closed successful",
+   "records": [
+    {
+     "table": "change_request",
+     "number": "CHG0030001"
+    }
+   ],
+   "summary": "CHG0030001 implemented: Scheduled \u2192 Implement \u2192 Review \u2192 Closed (Successful).",
+   "details": {
+    "work_start": "2026-11-19T02:03:36+00:00",
+    "work_end": "2026-11-19T02:03:44+00:00"
+   },
+   "seq": 36,
+   "from_node": "gate3"
+  },
+  {
+   "timestamp": "2026-11-19T02:04:57+00:00",
+   "exact": false,
+   "node": "change",
+   "agent": "change_agent",
+   "case_id": "C4",
+   "decision": "draft \u00b7 risk Moderate",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040002"
+    }
+   ],
+   "summary": "Change draft for PRB0040002: The PAYROLL-MONTHEND batch job will be rescheduled to run exclusively after 23:00 UTC on the last business day of each month, and a database lock-timeout policy will be implemented to isolate batch wo",
+   "details": {
+    "fix_summary": "The PAYROLL-MONTHEND batch job will be rescheduled to run exclusively after 23:00 UTC on the last business day of each month, and a database lock-timeout policy will be implemented to isolate batch workloads from interactive user sessions on payroll-app-01. This eliminates the exclusive lock contention that causes approvals, timesheet submissions, and screen rendering to time out.",
+    "risk": "Moderate",
+    "engine": "llm anthropic claude-sonnet-4-6"
+   },
+   "seq": 37,
+   "from_node": "knowledge"
+  },
+  {
+   "timestamp": "2026-11-19T02:04:58+00:00",
+   "exact": true,
+   "node": "gate3",
+   "agent": "human: brinleyeverson",
+   "case_id": "C4",
+   "decision": "approve",
+   "records": [
+    {
+     "table": "change_request",
+     "number": "CHG0030002"
+    },
+    {
+     "table": "problem",
+     "number": "PRB0040002"
+    }
+   ],
+   "summary": "Gate 3 approve for PRB0040002: change CHG0030002 created; approval rounds assignment group (Aisha Khan), CAB (Ron Kettering).",
+   "details": {
+    "approvals": [
+     {
+      "round": "assignment group",
+      "approval": "ea4be6c347ec93104757d879316d43ac",
+      "approver": "Aisha Khan",
+      "group": "[PMSYNTH] Business Applications"
+     },
+     {
+      "round": "CAB",
+      "approval": "134b2ac347ec93104757d879316d43e6",
+      "approver": "Ron Kettering",
+      "group": "CAB Approval"
+     }
+    ],
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 38,
+   "from_node": "change"
+  },
+  {
+   "timestamp": "2026-11-19T02:05:04+00:00",
+   "exact": true,
+   "node": "implement",
+   "agent": "change_agent",
+   "case_id": "C4",
+   "decision": "closed successful",
+   "records": [
+    {
+     "table": "change_request",
+     "number": "CHG0030002"
+    }
+   ],
+   "summary": "CHG0030002 implemented: Scheduled \u2192 Implement \u2192 Review \u2192 Closed (Successful).",
+   "details": {
+    "work_start": "2026-11-19T02:05:04+00:00",
+    "work_end": "2026-11-19T02:05:09+00:00"
+   },
+   "seq": 39,
+   "from_node": "gate3"
+  },
+  {
+   "timestamp": "2026-11-19T02:05:39+00:00",
+   "exact": false,
+   "node": "change",
+   "agent": "change_agent",
+   "case_id": "C2",
+   "decision": "draft \u00b7 risk Low",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040003"
+    }
+   ],
+   "summary": "Change draft for PRB0040003: Configure a functioning log-rotation mechanism on db-prod-01 by deploying a logrotate configuration for /data/pg_log and/or setting the appropriate postgresql.conf log-rotation parameters, ensuring /d",
+   "details": {
+    "fix_summary": "Configure a functioning log-rotation mechanism on db-prod-01 by deploying a logrotate configuration for /data/pg_log and/or setting the appropriate postgresql.conf log-rotation parameters, ensuring /data/pg_log is automatically pruned and the /data filesystem never exhausts due to unbounded log growth.",
+    "risk": "Low",
+    "engine": "llm anthropic claude-sonnet-4-6"
+   },
+   "seq": 40,
+   "from_node": "knowledge"
+  },
+  {
+   "timestamp": "2026-11-19T02:05:40+00:00",
+   "exact": true,
+   "node": "gate3",
+   "agent": "human: brinleyeverson",
+   "case_id": "C2",
+   "decision": "approve",
+   "records": [
+    {
+     "table": "change_request",
+     "number": "CHG0030003"
+    },
+    {
+     "table": "problem",
+     "number": "PRB0040003"
+    }
+   ],
+   "summary": "Gate 3 approve for PRB0040003: change CHG0030003 created; approval rounds assignment group (Marcus Hill), CAB (Howard Johnson).",
+   "details": {
+    "approvals": [
+     {
+      "round": "assignment group",
+      "approval": "8d7b220747ec93104757d879316d43b3",
+      "approver": "Marcus Hill",
+      "group": "[PMSYNTH] Database Support"
+     },
+     {
+      "round": "CAB",
+      "approval": "217b620747ec93104757d879316d436f",
+      "approver": "Howard Johnson",
+      "group": "CAB Approval"
+     }
+    ],
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 41,
+   "from_node": "change"
+  },
+  {
+   "timestamp": "2026-11-19T02:05:47+00:00",
+   "exact": true,
+   "node": "implement",
+   "agent": "change_agent",
+   "case_id": "C2",
+   "decision": "closed successful",
+   "records": [
+    {
+     "table": "change_request",
+     "number": "CHG0030003"
+    }
+   ],
+   "summary": "CHG0030003 implemented: Scheduled \u2192 Implement \u2192 Review \u2192 Closed (Successful).",
+   "details": {
+    "work_start": "2026-11-19T02:05:47+00:00",
+    "work_end": "2026-11-19T02:05:51+00:00"
+   },
+   "seq": 42,
+   "from_node": "gate3"
+  },
+  {
+   "timestamp": "2026-11-19T02:06:27+00:00",
+   "exact": false,
+   "node": "change",
+   "agent": "change_agent",
+   "case_id": "C3",
+   "decision": "draft \u00b7 risk Moderate",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040004"
+    }
+   ],
+   "summary": "Change draft for PRB0040004: Upgrade vpn-gw-01 firmware from version 7.2.x to version 7.4.0 (or later) per vendor guidance to permanently eliminate the dead-peer-detection timer bug that incorrectly terminates VPN tunnels after a",
+   "details": {
+    "fix_summary": "Upgrade vpn-gw-01 firmware from version 7.2.x to version 7.4.0 (or later) per vendor guidance to permanently eliminate the dead-peer-detection timer bug that incorrectly terminates VPN tunnels after approximately 60 minutes. This removes the root cause identified in PRB0040004 and eliminates the need for the temporary user-migration workaround.",
+    "risk": "Moderate",
+    "engine": "llm anthropic claude-sonnet-4-6"
+   },
+   "seq": 43,
+   "from_node": "knowledge"
+  },
+  {
+   "timestamp": "2026-11-19T02:06:28+00:00",
+   "exact": true,
+   "node": "gate3",
+   "agent": "human: brinleyeverson",
+   "case_id": "C3",
+   "decision": "approve",
+   "records": [
+    {
+     "table": "change_request",
+     "number": "CHG0030004"
+    },
+    {
+     "table": "problem",
+     "number": "PRB0040004"
+    }
+   ],
+   "summary": "Gate 3 approve for PRB0040004: change CHG0030004 created; approval rounds assignment group (Hannah Weiss), CAB (Howard Johnson).",
+   "details": {
+    "approvals": [
+     {
+      "round": "assignment group",
+      "approval": "532c2a4747ec93104757d879316d4381",
+      "approver": "Hannah Weiss",
+      "group": "[PMSYNTH] Network Operations"
+     },
+     {
+      "round": "CAB",
+      "approval": "373cea4747ec93104757d879316d4367",
+      "approver": "Howard Johnson",
+      "group": "CAB Approval"
+     }
+    ],
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 44,
+   "from_node": "change"
+  },
+  {
+   "timestamp": "2026-11-19T02:09:20+00:00",
+   "exact": true,
+   "node": "implement",
+   "agent": "change_agent",
+   "case_id": "C3",
+   "decision": "closed successful",
+   "records": [
+    {
+     "table": "change_request",
+     "number": "CHG0030004"
+    }
+   ],
+   "summary": "CHG0030004 implemented: Scheduled \u2192 Implement \u2192 Review \u2192 Closed (Successful).",
+   "details": {
+    "work_start": "2026-11-19T02:09:20+00:00",
+    "work_end": "2026-11-19T02:09:30+00:00"
+   },
+   "seq": 45,
+   "from_node": "gate3"
+  },
+  {
+   "timestamp": "2026-11-19T02:10:31+00:00",
+   "exact": false,
+   "node": "change",
+   "agent": "change_agent",
+   "case_id": "C5",
+   "decision": "draft \u00b7 risk Moderate",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040005"
+    }
+   ],
+   "summary": "Change draft for PRB0040005: Upgrade the firmware on core-sw-01 away from version 16.12.4, which has been identified as the root cause of intermittent PoE and uplink port instability. This will permanently eliminate the recurring",
+   "details": {
+    "fix_summary": "Upgrade the firmware on core-sw-01 away from version 16.12.4, which has been identified as the root cause of intermittent PoE and uplink port instability. This will permanently eliminate the recurring wireless client disconnections experienced during the 15:00\u201320:00 UTC load window.",
+    "risk": "Moderate",
+    "engine": "llm anthropic claude-sonnet-4-6"
+   },
+   "seq": 46,
+   "from_node": "knowledge"
+  },
+  {
+   "timestamp": "2026-11-19T02:10:32+00:00",
+   "exact": true,
+   "node": "gate3",
+   "agent": "human: brinleyeverson",
+   "case_id": "C5",
+   "decision": "approve",
+   "records": [
+    {
+     "table": "change_request",
+     "number": "CHG0030005"
+    },
+    {
+     "table": "problem",
+     "number": "PRB0040005"
+    }
+   ],
+   "summary": "Gate 3 approve for PRB0040005: change CHG0030005 created; approval rounds assignment group (Hannah Weiss), CAB (Howard Johnson).",
+   "details": {
+    "approvals": [
+     {
+      "round": "assignment group",
+      "approval": "989ce68747ec93104757d879316d4396",
+      "approver": "Hannah Weiss",
+      "group": "[PMSYNTH] Network Operations"
+     },
+     {
+      "round": "CAB",
+      "approval": "789c2a8747ec93104757d879316d4361",
+      "approver": "Howard Johnson",
+      "group": "CAB Approval"
+     }
+    ],
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 47,
+   "from_node": "change"
+  },
+  {
+   "timestamp": "2026-11-19T02:10:38+00:00",
+   "exact": true,
+   "node": "implement",
+   "agent": "change_agent",
+   "case_id": "C5",
+   "decision": "closed successful",
+   "records": [
+    {
+     "table": "change_request",
+     "number": "CHG0030005"
+    }
+   ],
+   "summary": "CHG0030005 implemented: Scheduled \u2192 Implement \u2192 Review \u2192 Closed (Successful).",
+   "details": {
+    "work_start": "2026-11-19T02:10:38+00:00",
+    "work_end": "2026-11-19T02:10:43+00:00"
+   },
+   "seq": 48,
+   "from_node": "gate3"
+  },
+  {
+   "timestamp": "2026-11-19T02:11:21+00:00",
+   "exact": false,
+   "node": "change",
+   "agent": "change_agent",
+   "case_id": "C6",
+   "decision": "draft \u00b7 risk Moderate",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040006"
+    }
+   ],
+   "summary": "Change draft for PRB0040006: Configure the crmdb connection pool service to automatically restart upon failure and implement proactive health monitoring with threshold-based alerts to detect and recover from pool exhaustion or pr",
+   "details": {
+    "fix_summary": "Configure the crmdb connection pool service to automatically restart upon failure and implement proactive health monitoring with threshold-based alerts to detect and recover from pool exhaustion or process crashes without manual intervention.",
+    "risk": "Moderate",
+    "engine": "llm anthropic claude-sonnet-4-6"
+   },
+   "seq": 49,
+   "from_node": "knowledge"
+  },
+  {
+   "timestamp": "2026-11-19T02:11:22+00:00",
+   "exact": true,
+   "node": "gate3",
+   "agent": "human: brinleyeverson",
+   "case_id": "C6",
+   "decision": "approve",
+   "records": [
+    {
+     "table": "change_request",
+     "number": "CHG0030006"
+    },
+    {
+     "table": "problem",
+     "number": "PRB0040006"
+    }
+   ],
+   "summary": "Gate 3 approve for PRB0040006: change CHG0030006 created; approval rounds assignment group (Elena Cruz), CAB (Luke Wilson).",
+   "details": {
+    "approvals": [
+     {
+      "round": "assignment group",
+      "approval": "a4cc22c747ec93104757d879316d43fa",
+      "approver": "Elena Cruz",
+      "group": "[PMSYNTH] Database Support"
+     },
+     {
+      "round": "CAB",
+      "approval": "45cc62c747ec93104757d879316d43c1",
+      "approver": "Luke Wilson",
+      "group": "CAB Approval"
+     }
+    ],
+    "edits": {},
+    "reason": ""
+   },
+   "seq": 50,
+   "from_node": "change"
+  },
+  {
+   "timestamp": "2026-11-19T02:11:28+00:00",
+   "exact": true,
+   "node": "implement",
+   "agent": "change_agent",
+   "case_id": "C6",
+   "decision": "closed successful",
+   "records": [
+    {
+     "table": "change_request",
+     "number": "CHG0030006"
+    }
+   ],
+   "summary": "CHG0030006 implemented: Scheduled \u2192 Implement \u2192 Review \u2192 Closed (Successful).",
+   "details": {
+    "work_start": "2026-11-19T02:11:28+00:00",
+    "work_end": "2026-11-19T02:11:32+00:00"
+   },
+   "seq": 51,
+   "from_node": "gate3"
+  },
+  {
+   "timestamp": "2026-11-19T02:11:32+00:00",
+   "exact": true,
+   "node": "verify",
+   "agent": "change_agent",
+   "case_id": "C1",
+   "decision": "clean",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040001"
+    }
+   ],
+   "summary": "PRB0040001: 29 incidents in the window 2026-11-19 to 2026-12-03; none similar.",
+   "details": {
+    "similar": [],
+    "on_ci_or_service": 1,
+    "window_end": "2026-12-03T02:11:32+00:00"
+   },
+   "seq": 52,
+   "from_node": "implement"
+  },
+  {
+   "timestamp": "2026-11-19T02:11:32+00:00",
+   "exact": true,
+   "node": "verify",
+   "agent": "change_agent",
+   "case_id": "C4",
+   "decision": "clean",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040002"
+    }
+   ],
+   "summary": "PRB0040002: 29 incidents in the window 2026-11-19 to 2026-12-03; none similar.",
+   "details": {
+    "similar": [],
+    "on_ci_or_service": 0,
+    "window_end": "2026-12-03T02:11:32+00:00"
+   },
+   "seq": 53,
+   "from_node": "implement"
+  },
+  {
+   "timestamp": "2026-11-19T02:11:32+00:00",
+   "exact": true,
+   "node": "verify",
+   "agent": "change_agent",
+   "case_id": "C2",
+   "decision": "clean",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040003"
+    }
+   ],
+   "summary": "PRB0040003: 29 incidents in the window 2026-11-19 to 2026-12-03; none similar.",
+   "details": {
+    "similar": [],
+    "on_ci_or_service": 0,
+    "window_end": "2026-12-03T02:11:32+00:00"
+   },
+   "seq": 54,
+   "from_node": "implement"
+  },
+  {
+   "timestamp": "2026-11-19T02:11:32+00:00",
+   "exact": true,
+   "node": "verify",
+   "agent": "change_agent",
+   "case_id": "C3",
+   "decision": "clean",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040004"
+    }
+   ],
+   "summary": "PRB0040004: 29 incidents in the window 2026-11-19 to 2026-12-03; none similar.",
+   "details": {
+    "similar": [],
+    "on_ci_or_service": 0,
+    "window_end": "2026-12-03T02:11:32+00:00"
+   },
+   "seq": 55,
+   "from_node": "implement"
+  },
+  {
+   "timestamp": "2026-11-19T02:11:32+00:00",
+   "exact": true,
+   "node": "verify",
+   "agent": "change_agent",
+   "case_id": "C5",
+   "decision": "recurred",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040005"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010217"
+    }
+   ],
+   "summary": "PRB0040005: 29 incidents in the window 2026-11-19 to 2026-12-03; similar: INC0010217.",
+   "details": {
+    "similar": [
+     {
+      "number": "INC0010217",
+      "opened_at": "2026-11-25 21:58:00",
+      "short_description": "Intranet site not resolving",
+      "similarity": 0.84
+     }
+    ],
+    "on_ci_or_service": 1,
+    "window_end": "2026-12-03T02:11:32+00:00"
+   },
+   "seq": 56,
+   "from_node": "implement"
+  },
+  {
+   "timestamp": "2026-11-19T02:11:32+00:00",
+   "exact": true,
+   "node": "verify",
+   "agent": "change_agent",
+   "case_id": "C6",
+   "decision": "recurred",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040006"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010212"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010215"
+    }
+   ],
+   "summary": "PRB0040006: 29 incidents in the window 2026-11-19 to 2026-12-03; similar: INC0010212, INC0010215.",
+   "details": {
+    "similar": [
+     {
+      "number": "INC0010212",
+      "opened_at": "2026-11-24 16:16:00",
+      "short_description": "crmdb connection refused",
+      "similarity": 0.91
+     },
+     {
+      "number": "INC0010215",
+      "opened_at": "2026-11-24 19:48:00",
+      "short_description": "crmdb connection refused",
+      "similarity": 0.91
+     }
+    ],
+    "on_ci_or_service": 2,
+    "window_end": "2026-12-03T02:11:32+00:00"
+   },
+   "seq": 57,
+   "from_node": "implement"
+  },
+  {
+   "timestamp": "2026-11-19T02:12:54+00:00",
+   "exact": true,
+   "node": "gate4",
+   "agent": "human: brinleyeverson",
+   "case_id": "C1",
+   "decision": "close",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040001"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010194"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010192"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010195"
+    }
+   ],
+   "summary": "Gate 4 close for PRB0040001; 3 open incidents resolved.",
+   "details": {
+    "close_notes": "Permanent fix implemented by CHG0030001 (closed successful). Verification window 2026-11-19 to 2026-12-03: no recurrence of the pattern.",
+    "override": null,
+    "reason": "",
+    "clean": true
+   },
+   "seq": 58,
+   "from_node": "verify"
+  },
+  {
+   "timestamp": "2026-11-19T02:13:26+00:00",
+   "exact": true,
+   "node": "gate4",
+   "agent": "human: brinleyeverson",
+   "case_id": "C4",
+   "decision": "close",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040002"
+    }
+   ],
+   "summary": "Gate 4 close for PRB0040002.",
+   "details": {
+    "close_notes": "Permanent fix implemented by CHG0030002 (closed successful). Verification window 2026-11-19 to 2026-12-03: no recurrence of the pattern.",
+    "override": null,
+    "reason": "",
+    "clean": true
+   },
+   "seq": 59,
+   "from_node": "verify"
+  },
+  {
+   "timestamp": "2026-11-19T02:13:31+00:00",
+   "exact": true,
+   "node": "gate4",
+   "agent": "human: brinleyeverson",
+   "case_id": "C2",
+   "decision": "close",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040003"
+    },
+    {
+     "table": "incident",
+     "number": "INC0010198"
+    }
+   ],
+   "summary": "Gate 4 close for PRB0040003; 1 open incidents resolved.",
+   "details": {
+    "close_notes": "Permanent fix implemented by CHG0030003 (closed successful). Verification window 2026-11-19 to 2026-12-03: no recurrence of the pattern.",
+    "override": null,
+    "reason": "",
+    "clean": true
+   },
+   "seq": 60,
+   "from_node": "verify"
+  },
+  {
+   "timestamp": "2026-11-19T02:13:47+00:00",
+   "exact": true,
+   "node": "gate4",
+   "agent": "human: brinleyeverson",
+   "case_id": "C3",
+   "decision": "close",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040004"
+    }
+   ],
+   "summary": "Gate 4 close for PRB0040004.",
+   "details": {
+    "close_notes": "Permanent fix implemented by CHG0030004 (closed successful). Verification window 2026-11-19 to 2026-12-03: no recurrence of the pattern.",
+    "override": null,
+    "reason": "",
+    "clean": true
+   },
+   "seq": 61,
+   "from_node": "verify"
+  },
+  {
+   "timestamp": "2026-11-19T02:13:50+00:00",
+   "exact": true,
+   "node": "gate4",
+   "agent": "human: brinleyeverson",
+   "case_id": "C5",
+   "decision": "close (override)",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040005"
+    }
+   ],
+   "summary": "Gate 4 close (override) for PRB0040005: closed although the verification found a recurrence.",
+   "details": {
+    "close_notes": "Permanent fix implemented by CHG0030005 (closed successful). Verification window 2026-11-19 to 2026-12-03: 1 similar incidents recurred.",
+    "override": "closed although the verification found a recurrence",
+    "reason": "",
+    "clean": false
+   },
+   "seq": 62,
+   "from_node": "verify"
+  },
+  {
+   "timestamp": "2026-11-19T02:14:04+00:00",
+   "exact": true,
+   "node": "gate4",
+   "agent": "human: brinleyeverson",
+   "case_id": "C6",
+   "decision": "keep_open",
+   "records": [
+    {
+     "table": "problem",
+     "number": "PRB0040006"
+    }
+   ],
+   "summary": "Gate 4 keep open for PRB0040006.",
+   "details": {
+    "close_notes": "Permanent fix implemented by CHG0030006 (closed successful). Verification window 2026-11-19 to 2026-12-03: 2 similar incidents recurred.",
+    "override": null,
+    "reason": "",
+    "clean": false
+   },
+   "seq": 63,
+   "from_node": "verify"
+  },
+  {
+   "timestamp": "2026-11-19T02:14:34+00:00",
+   "exact": false,
+   "node": "report",
+   "agent": "reporting_agent",
+   "case_id": null,
+   "decision": "written",
+   "records": [],
+   "summary": "Report: 6 known errors, 6 changes closed successful, 5 problems closed.",
+   "details": {},
+   "seq": 64,
+   "from_node": null
+  }
+ ],
+ "cases": [
+  {
+   "id": "C1",
+   "where": "mail-01 / Email Service",
+   "ci": "mail-01",
+   "title": "Recurring collaboration tools incidents on mail-01 / Email Service (outlook, email, credentials)",
+   "problem": "PRB0040001",
+   "pattern": "b",
+   "incidents": [
+    "INC0010004",
+    "INC0010005",
+    "INC0010006",
+    "INC0010018",
+    "INC0010019",
+    "INC0010020",
+    "INC0010047",
+    "INC0010048",
+    "INC0010064",
+    "INC0010065",
+    "INC0010066",
+    "INC0010081",
+    "INC0010082",
+    "INC0010091",
+    "INC0010104",
+    "INC0010107",
+    "INC0010108",
+    "INC0010115",
+    "INC0010141",
+    "INC0010142",
+    "INC0010168",
+    "INC0010169",
+    "INC0010172",
+    "INC0010185",
+    "INC0010192",
+    "INC0010194",
+    "INC0010195"
+   ],
+   "chain": [
+    {
+     "table": "problem",
+     "number": "PRB0040001"
+    },
+    {
+     "table": "kb_knowledge",
+     "number": "KB0010001"
+    },
+    {
+     "table": "change_request",
+     "number": "CHG0030001"
+    }
+   ],
+   "outcome": "closed"
+  },
+  {
+   "id": "C4",
+   "where": "payroll-app-01 / Payroll Service",
+   "ci": "payroll-app-01",
+   "title": "Recurring internal applications incidents on payroll-app-01 / Payroll Service (payroll, timeout, approvals)",
+   "problem": "PRB0040002",
+   "pattern": "d",
+   "incidents": [
+    "INC0010030",
+    "INC0010032",
+    "INC0010031",
+    "INC0010033",
+    "INC0010034",
+    "INC0010035",
+    "INC0010036",
+    "INC0010128",
+    "INC0010129",
+    "INC0010130",
+    "INC0010131",
+    "INC0010132",
+    "INC0010133",
+    "INC0010134"
+   ],
+   "chain": [
+    {
+     "table": "problem",
+     "number": "PRB0040002"
+    },
+    {
+     "table": "kb_knowledge",
+     "number": "KB0010002"
+    },
+    {
+     "table": "change_request",
+     "number": "CHG0030002"
+    }
+   ],
+   "outcome": "closed"
+  },
+  {
+   "id": "C2",
+   "where": "db-prod-01",
+   "ci": "db-prod-01",
+   "title": "Recurring database incidents on db-prod-01 (slow, database, lookups)",
+   "problem": "PRB0040003",
+   "pattern": "a",
+   "incidents": [
+    "INC0010025",
+    "INC0010037",
+    "INC0010070",
+    "INC0010072",
+    "INC0010073",
+    "INC0010096",
+    "INC0010100",
+    "INC0010106",
+    "INC0010140",
+    "INC0010144",
+    "INC0010153",
+    "INC0010166",
+    "INC0010174",
+    "INC0010183",
+    "INC0010187",
+    "INC0010198"
+   ],
+   "chain": [
+    {
+     "table": "problem",
+     "number": "PRB0040003"
+    },
+    {
+     "table": "kb_knowledge",
+     "number": "KB0010003"
+    },
+    {
+     "table": "change_request",
+     "number": "CHG0030003"
+    }
+   ],
+   "outcome": "closed"
+  },
+  {
+   "id": "C3",
+   "where": "vpn-gw-01 / VPN Service",
+   "ci": "vpn-gw-01",
+   "title": "Recurring network incidents on vpn-gw-01 / VPN Service (vpn, drops, have)",
+   "problem": "PRB0040004",
+   "pattern": "c",
+   "incidents": [
+    "INC0010055",
+    "INC0010074",
+    "INC0010078",
+    "INC0010083",
+    "INC0010094",
+    "INC0010102",
+    "INC0010111",
+    "INC0010124",
+    "INC0010149",
+    "INC0010160",
+    "INC0010165",
+    "INC0010170",
+    "INC0010176",
+    "INC0010178",
+    "INC0010184"
+   ],
+   "chain": [
+    {
+     "table": "problem",
+     "number": "PRB0040004"
+    },
+    {
+     "table": "kb_knowledge",
+     "number": "KB0010004"
+    },
+    {
+     "table": "change_request",
+     "number": "CHG0030004"
+    }
+   ],
+   "outcome": "closed"
+  },
+  {
+   "id": "C5",
+   "where": "core-sw-01",
+   "ci": "core-sw-01",
+   "title": "Recurring network incidents on core-sw-01 (wi-fi, disconnecting, floor)",
+   "problem": "PRB0040005",
+   "pattern": null,
+   "incidents": [
+    "INC0010011",
+    "INC0010014",
+    "INC0010039",
+    "INC0010042",
+    "INC0010049",
+    "INC0010061",
+    "INC0010067",
+    "INC0010135",
+    "INC0010146",
+    "INC0010147",
+    "INC0010152",
+    "INC0010164",
+    "INC0010188",
+    "INC0010189"
+   ],
+   "chain": [
+    {
+     "table": "problem",
+     "number": "PRB0040005"
+    },
+    {
+     "table": "kb_knowledge",
+     "number": "KB0010005"
+    },
+    {
+     "table": "change_request",
+     "number": "CHG0030005"
+    }
+   ],
+   "outcome": "closed (override)"
+  },
+  {
+   "id": "C6",
+   "where": "crmdb",
+   "ci": "crmdb",
+   "title": "Recurring database incidents on crmdb (crmdb, connection, refused)",
+   "problem": "PRB0040006",
+   "pattern": null,
+   "incidents": [
+    "INC0010027",
+    "INC0010043",
+    "INC0010046",
+    "INC0010062",
+    "INC0010112",
+    "INC0010125",
+    "INC0010127",
+    "INC0010137",
+    "INC0010173"
+   ],
+   "chain": [
+    {
+     "table": "problem",
+     "number": "PRB0040006"
+    },
+    {
+     "table": "kb_knowledge",
+     "number": "KB0010006"
+    },
+    {
+     "table": "change_request",
+     "number": "CHG0030006"
+    }
+   ],
+   "outcome": "kept open"
+  },
+  {
+   "id": "C7",
+   "where": "sp-web-01 / SharePoint Online",
+   "ci": "sp-web-01",
+   "title": "Recurring collaboration tools incidents on sp-web-01 / SharePoint Online (sharepoint, file, old)",
+   "problem": null,
+   "pattern": null,
+   "incidents": [
+    "INC0010143",
+    "INC0010151",
+    "INC0010158"
+   ],
+   "chain": [],
+   "outcome": "rejected at Gate 1"
+  }
+ ],
+ "summary": {
+  "incidents_analyzed": 229,
+  "problems_opened": 6,
+  "precision": 0.96,
+  "recall": 1.0,
+  "planted_found": "4/4",
+  "decoy_raised": false,
+  "rca_accuracy": "4/4",
+  "kb_articles": 6,
+  "changes": 6,
+  "changes_closed_successful": 6,
+  "problems_closed": 5,
+  "problems_open": 1,
+  "source": "reports/20261119-014420.json (computed from the PDI by the Reporting Agent)"
+ },
+ "detection": {
+  "min_incidents": 5,
+  "window_days": 14,
+  "first_day": "2026-09-20",
+  "days": 60,
+  "seeded_at": "2026-11-19T01:44:20+00:00",
+  "incidents": [
+   {
+    "number": "INC0010001",
+    "ci": "",
+    "day": 0,
+    "date": "2026-09-20",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010002",
+    "ci": "",
+    "day": 0,
+    "date": "2026-09-20",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010003",
+    "ci": "CRM Application",
+    "day": 0,
+    "date": "2026-09-20",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010004",
+    "ci": "mail-01",
+    "day": 1,
+    "date": "2026-09-21",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010005",
+    "ci": "mail-01",
+    "day": 1,
+    "date": "2026-09-21",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010006",
+    "ci": "mail-01",
+    "day": 1,
+    "date": "2026-09-21",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010007",
+    "ci": "",
+    "day": 2,
+    "date": "2026-09-22",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010008",
+    "ci": "",
+    "day": 2,
+    "date": "2026-09-22",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010009",
+    "ci": "CRM Application",
+    "day": 3,
+    "date": "2026-09-23",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010010",
+    "ci": "web-01",
+    "day": 3,
+    "date": "2026-09-23",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010011",
+    "ci": "core-sw-01",
+    "day": 3,
+    "date": "2026-09-23",
+    "pattern": "noise",
+    "candidate": "C5"
+   },
+   {
+    "number": "INC0010012",
+    "ci": "",
+    "day": 3,
+    "date": "2026-09-23",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010013",
+    "ci": "vpn-gw-02",
+    "day": 4,
+    "date": "2026-09-24",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010014",
+    "ci": "core-sw-01",
+    "day": 5,
+    "date": "2026-09-25",
+    "pattern": "noise",
+    "candidate": "C5"
+   },
+   {
+    "number": "INC0010015",
+    "ci": "HR Portal",
+    "day": 5,
+    "date": "2026-09-25",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010016",
+    "ci": "",
+    "day": 6,
+    "date": "2026-09-26",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010017",
+    "ci": "",
+    "day": 7,
+    "date": "2026-09-27",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010018",
+    "ci": "mail-01",
+    "day": 8,
+    "date": "2026-09-28",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010019",
+    "ci": "mail-01",
+    "day": 8,
+    "date": "2026-09-28",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010020",
+    "ci": "mail-01",
+    "day": 8,
+    "date": "2026-09-28",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010021",
+    "ci": "",
+    "day": 8,
+    "date": "2026-09-28",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010022",
+    "ci": "",
+    "day": 9,
+    "date": "2026-09-29",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010023",
+    "ci": "",
+    "day": 9,
+    "date": "2026-09-29",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010024",
+    "ci": "CRM Application",
+    "day": 9,
+    "date": "2026-09-29",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010025",
+    "ci": "db-prod-01",
+    "day": 10,
+    "date": "2026-09-30",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010026",
+    "ci": "",
+    "day": 10,
+    "date": "2026-09-30",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010027",
+    "ci": "crmdb",
+    "day": 10,
+    "date": "2026-09-30",
+    "pattern": "noise",
+    "candidate": "C6"
+   },
+   {
+    "number": "INC0010028",
+    "ci": "",
+    "day": 10,
+    "date": "2026-09-30",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010029",
+    "ci": "",
+    "day": 10,
+    "date": "2026-09-30",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010030",
+    "ci": "payroll-app-01",
+    "day": 10,
+    "date": "2026-09-30",
+    "pattern": "d",
+    "candidate": "C4"
+   },
+   {
+    "number": "INC0010031",
+    "ci": "payroll-app-01",
+    "day": 10,
+    "date": "2026-09-30",
+    "pattern": "d",
+    "candidate": "C4"
+   },
+   {
+    "number": "INC0010032",
+    "ci": "payroll-app-01",
+    "day": 10,
+    "date": "2026-09-30",
+    "pattern": "d",
+    "candidate": "C4"
+   },
+   {
+    "number": "INC0010033",
+    "ci": "payroll-app-01",
+    "day": 10,
+    "date": "2026-09-30",
+    "pattern": "d",
+    "candidate": "C4"
+   },
+   {
+    "number": "INC0010034",
+    "ci": "payroll-app-01",
+    "day": 10,
+    "date": "2026-09-30",
+    "pattern": "d",
+    "candidate": "C4"
+   },
+   {
+    "number": "INC0010035",
+    "ci": "payroll-app-01",
+    "day": 10,
+    "date": "2026-09-30",
+    "pattern": "d",
+    "candidate": "C4"
+   },
+   {
+    "number": "INC0010036",
+    "ci": "payroll-app-01",
+    "day": 10,
+    "date": "2026-09-30",
+    "pattern": "d",
+    "candidate": "C4"
+   },
+   {
+    "number": "INC0010037",
+    "ci": "db-prod-01",
+    "day": 11,
+    "date": "2026-10-01",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010038",
+    "ci": "CRM Application",
+    "day": 11,
+    "date": "2026-10-01",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010039",
+    "ci": "core-sw-01",
+    "day": 12,
+    "date": "2026-10-02",
+    "pattern": "noise",
+    "candidate": "C5"
+   },
+   {
+    "number": "INC0010040",
+    "ci": "file-01",
+    "day": 12,
+    "date": "2026-10-02",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010041",
+    "ci": "",
+    "day": 12,
+    "date": "2026-10-02",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010042",
+    "ci": "core-sw-01",
+    "day": 13,
+    "date": "2026-10-03",
+    "pattern": "noise",
+    "candidate": "C5"
+   },
+   {
+    "number": "INC0010043",
+    "ci": "crmdb",
+    "day": 14,
+    "date": "2026-10-04",
+    "pattern": "noise",
+    "candidate": "C6"
+   },
+   {
+    "number": "INC0010044",
+    "ci": "auth-01",
+    "day": 14,
+    "date": "2026-10-04",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010045",
+    "ci": "web-01",
+    "day": 14,
+    "date": "2026-10-04",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010046",
+    "ci": "crmdb",
+    "day": 14,
+    "date": "2026-10-04",
+    "pattern": "noise",
+    "candidate": "C6"
+   },
+   {
+    "number": "INC0010047",
+    "ci": "mail-01",
+    "day": 15,
+    "date": "2026-10-05",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010048",
+    "ci": "mail-01",
+    "day": 15,
+    "date": "2026-10-05",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010049",
+    "ci": "core-sw-01",
+    "day": 15,
+    "date": "2026-10-05",
+    "pattern": "noise",
+    "candidate": "C5"
+   },
+   {
+    "number": "INC0010050",
+    "ci": "auth-01",
+    "day": 15,
+    "date": "2026-10-05",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010051",
+    "ci": "",
+    "day": 15,
+    "date": "2026-10-05",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010052",
+    "ci": "",
+    "day": 16,
+    "date": "2026-10-06",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010053",
+    "ci": "",
+    "day": 16,
+    "date": "2026-10-06",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010054",
+    "ci": "HR Portal",
+    "day": 17,
+    "date": "2026-10-07",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010055",
+    "ci": "vpn-gw-01",
+    "day": 17,
+    "date": "2026-10-07",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010056",
+    "ci": "",
+    "day": 17,
+    "date": "2026-10-07",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010057",
+    "ci": "",
+    "day": 17,
+    "date": "2026-10-07",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010058",
+    "ci": "",
+    "day": 18,
+    "date": "2026-10-08",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010059",
+    "ci": "auth-01",
+    "day": 18,
+    "date": "2026-10-08",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010060",
+    "ci": "auth-01",
+    "day": 19,
+    "date": "2026-10-09",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010061",
+    "ci": "core-sw-01",
+    "day": 20,
+    "date": "2026-10-10",
+    "pattern": "noise",
+    "candidate": "C5"
+   },
+   {
+    "number": "INC0010062",
+    "ci": "crmdb",
+    "day": 20,
+    "date": "2026-10-10",
+    "pattern": "noise",
+    "candidate": "C6"
+   },
+   {
+    "number": "INC0010063",
+    "ci": "",
+    "day": 20,
+    "date": "2026-10-10",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010064",
+    "ci": "mail-01",
+    "day": 22,
+    "date": "2026-10-12",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010065",
+    "ci": "mail-01",
+    "day": 22,
+    "date": "2026-10-12",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010066",
+    "ci": "mail-01",
+    "day": 22,
+    "date": "2026-10-12",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010067",
+    "ci": "core-sw-01",
+    "day": 22,
+    "date": "2026-10-12",
+    "pattern": "noise",
+    "candidate": "C5"
+   },
+   {
+    "number": "INC0010068",
+    "ci": "HR Portal",
+    "day": 22,
+    "date": "2026-10-12",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010069",
+    "ci": "",
+    "day": 22,
+    "date": "2026-10-12",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010070",
+    "ci": "db-prod-01",
+    "day": 22,
+    "date": "2026-10-12",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010071",
+    "ci": "file-01",
+    "day": 23,
+    "date": "2026-10-13",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010072",
+    "ci": "db-prod-01",
+    "day": 23,
+    "date": "2026-10-13",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010073",
+    "ci": "db-prod-01",
+    "day": 24,
+    "date": "2026-10-14",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010074",
+    "ci": "vpn-gw-01",
+    "day": 24,
+    "date": "2026-10-14",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010075",
+    "ci": "",
+    "day": 24,
+    "date": "2026-10-14",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010076",
+    "ci": "vpn-gw-02",
+    "day": 26,
+    "date": "2026-10-16",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010077",
+    "ci": "web-01",
+    "day": 27,
+    "date": "2026-10-17",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010078",
+    "ci": "vpn-gw-01",
+    "day": 27,
+    "date": "2026-10-17",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010079",
+    "ci": "",
+    "day": 27,
+    "date": "2026-10-17",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010080",
+    "ci": "file-01",
+    "day": 28,
+    "date": "2026-10-18",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010081",
+    "ci": "mail-01",
+    "day": 29,
+    "date": "2026-10-19",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010082",
+    "ci": "mail-01",
+    "day": 29,
+    "date": "2026-10-19",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010083",
+    "ci": "vpn-gw-01",
+    "day": 29,
+    "date": "2026-10-19",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010084",
+    "ci": "vpn-gw-02",
+    "day": 29,
+    "date": "2026-10-19",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010085",
+    "ci": "file-01",
+    "day": 29,
+    "date": "2026-10-19",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010086",
+    "ci": "",
+    "day": 30,
+    "date": "2026-10-20",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010087",
+    "ci": "",
+    "day": 30,
+    "date": "2026-10-20",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010088",
+    "ci": "",
+    "day": 30,
+    "date": "2026-10-20",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010089",
+    "ci": "",
+    "day": 30,
+    "date": "2026-10-20",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010090",
+    "ci": "vpn-gw-02",
+    "day": 31,
+    "date": "2026-10-21",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010091",
+    "ci": "mail-01",
+    "day": 32,
+    "date": "2026-10-22",
+    "pattern": "noise",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010092",
+    "ci": "",
+    "day": 32,
+    "date": "2026-10-22",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010093",
+    "ci": "",
+    "day": 33,
+    "date": "2026-10-23",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010094",
+    "ci": "vpn-gw-01",
+    "day": 33,
+    "date": "2026-10-23",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010095",
+    "ci": "",
+    "day": 33,
+    "date": "2026-10-23",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010096",
+    "ci": "db-prod-01",
+    "day": 33,
+    "date": "2026-10-23",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010097",
+    "ci": "",
+    "day": 33,
+    "date": "2026-10-23",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010098",
+    "ci": "",
+    "day": 34,
+    "date": "2026-10-24",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010099",
+    "ci": "HR Portal",
+    "day": 34,
+    "date": "2026-10-24",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010100",
+    "ci": "db-prod-01",
+    "day": 34,
+    "date": "2026-10-24",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010101",
+    "ci": "",
+    "day": 34,
+    "date": "2026-10-24",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010102",
+    "ci": "vpn-gw-01",
+    "day": 34,
+    "date": "2026-10-24",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010103",
+    "ci": "",
+    "day": 35,
+    "date": "2026-10-25",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010104",
+    "ci": "mail-01",
+    "day": 35,
+    "date": "2026-10-25",
+    "pattern": "noise",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010105",
+    "ci": "auth-01",
+    "day": 35,
+    "date": "2026-10-25",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010106",
+    "ci": "db-prod-01",
+    "day": 35,
+    "date": "2026-10-25",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010107",
+    "ci": "mail-01",
+    "day": 36,
+    "date": "2026-10-26",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010108",
+    "ci": "mail-01",
+    "day": 36,
+    "date": "2026-10-26",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010109",
+    "ci": "",
+    "day": 36,
+    "date": "2026-10-26",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010110",
+    "ci": "",
+    "day": 37,
+    "date": "2026-10-27",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010111",
+    "ci": "vpn-gw-01",
+    "day": 37,
+    "date": "2026-10-27",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010112",
+    "ci": "crmdb",
+    "day": 38,
+    "date": "2026-10-28",
+    "pattern": "noise",
+    "candidate": "C6"
+   },
+   {
+    "number": "INC0010113",
+    "ci": "",
+    "day": 38,
+    "date": "2026-10-28",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010114",
+    "ci": "",
+    "day": 39,
+    "date": "2026-10-29",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010115",
+    "ci": "mail-01",
+    "day": 39,
+    "date": "2026-10-29",
+    "pattern": "noise",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010116",
+    "ci": "",
+    "day": 39,
+    "date": "2026-10-29",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010117",
+    "ci": "HR Portal",
+    "day": 39,
+    "date": "2026-10-29",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010118",
+    "ci": "",
+    "day": 39,
+    "date": "2026-10-29",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010119",
+    "ci": "vpn-gw-02",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010120",
+    "ci": "CRM Application",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010121",
+    "ci": "web-01",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010122",
+    "ci": "",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010123",
+    "ci": "",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010124",
+    "ci": "vpn-gw-01",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010125",
+    "ci": "crmdb",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "noise",
+    "candidate": "C6"
+   },
+   {
+    "number": "INC0010126",
+    "ci": "auth-01",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010127",
+    "ci": "crmdb",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "noise",
+    "candidate": "C6"
+   },
+   {
+    "number": "INC0010128",
+    "ci": "payroll-app-01",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "d",
+    "candidate": "C4"
+   },
+   {
+    "number": "INC0010129",
+    "ci": "payroll-app-01",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "d",
+    "candidate": "C4"
+   },
+   {
+    "number": "INC0010130",
+    "ci": "payroll-app-01",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "d",
+    "candidate": "C4"
+   },
+   {
+    "number": "INC0010131",
+    "ci": "payroll-app-01",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "d",
+    "candidate": "C4"
+   },
+   {
+    "number": "INC0010132",
+    "ci": "payroll-app-01",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "d",
+    "candidate": "C4"
+   },
+   {
+    "number": "INC0010133",
+    "ci": "payroll-app-01",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "d",
+    "candidate": "C4"
+   },
+   {
+    "number": "INC0010134",
+    "ci": "payroll-app-01",
+    "day": 40,
+    "date": "2026-10-30",
+    "pattern": "d",
+    "candidate": "C4"
+   },
+   {
+    "number": "INC0010135",
+    "ci": "core-sw-01",
+    "day": 41,
+    "date": "2026-10-31",
+    "pattern": "noise",
+    "candidate": "C5"
+   },
+   {
+    "number": "INC0010136",
+    "ci": "sp-web-01",
+    "day": 41,
+    "date": "2026-10-31",
+    "pattern": "e",
+    "candidate": null
+   },
+   {
+    "number": "INC0010137",
+    "ci": "crmdb",
+    "day": 41,
+    "date": "2026-10-31",
+    "pattern": "noise",
+    "candidate": "C6"
+   },
+   {
+    "number": "INC0010138",
+    "ci": "",
+    "day": 41,
+    "date": "2026-10-31",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010139",
+    "ci": "",
+    "day": 42,
+    "date": "2026-11-01",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010140",
+    "ci": "db-prod-01",
+    "day": 42,
+    "date": "2026-11-01",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010141",
+    "ci": "mail-01",
+    "day": 43,
+    "date": "2026-11-02",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010142",
+    "ci": "mail-01",
+    "day": 43,
+    "date": "2026-11-02",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010143",
+    "ci": "sp-web-01",
+    "day": 43,
+    "date": "2026-11-02",
+    "pattern": "e",
+    "candidate": "C7"
+   },
+   {
+    "number": "INC0010144",
+    "ci": "db-prod-01",
+    "day": 43,
+    "date": "2026-11-02",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010145",
+    "ci": "CRM Application",
+    "day": 43,
+    "date": "2026-11-02",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010146",
+    "ci": "core-sw-01",
+    "day": 43,
+    "date": "2026-11-02",
+    "pattern": "noise",
+    "candidate": "C5"
+   },
+   {
+    "number": "INC0010147",
+    "ci": "core-sw-01",
+    "day": 43,
+    "date": "2026-11-02",
+    "pattern": "noise",
+    "candidate": "C5"
+   },
+   {
+    "number": "INC0010148",
+    "ci": "",
+    "day": 44,
+    "date": "2026-11-03",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010149",
+    "ci": "vpn-gw-01",
+    "day": 44,
+    "date": "2026-11-03",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010150",
+    "ci": "sp-web-01",
+    "day": 44,
+    "date": "2026-11-03",
+    "pattern": "e",
+    "candidate": null
+   },
+   {
+    "number": "INC0010151",
+    "ci": "sp-web-01",
+    "day": 44,
+    "date": "2026-11-03",
+    "pattern": "e",
+    "candidate": "C7"
+   },
+   {
+    "number": "INC0010152",
+    "ci": "core-sw-01",
+    "day": 44,
+    "date": "2026-11-03",
+    "pattern": "noise",
+    "candidate": "C5"
+   },
+   {
+    "number": "INC0010153",
+    "ci": "db-prod-01",
+    "day": 44,
+    "date": "2026-11-03",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010154",
+    "ci": "sp-web-01",
+    "day": 45,
+    "date": "2026-11-04",
+    "pattern": "e",
+    "candidate": null
+   },
+   {
+    "number": "INC0010155",
+    "ci": "HR Portal",
+    "day": 45,
+    "date": "2026-11-04",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010156",
+    "ci": "file-01",
+    "day": 45,
+    "date": "2026-11-04",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010157",
+    "ci": "HR Portal",
+    "day": 45,
+    "date": "2026-11-04",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010158",
+    "ci": "sp-web-01",
+    "day": 46,
+    "date": "2026-11-05",
+    "pattern": "e",
+    "candidate": "C7"
+   },
+   {
+    "number": "INC0010159",
+    "ci": "",
+    "day": 46,
+    "date": "2026-11-05",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010160",
+    "ci": "vpn-gw-01",
+    "day": 47,
+    "date": "2026-11-06",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010161",
+    "ci": "sp-web-01",
+    "day": 47,
+    "date": "2026-11-06",
+    "pattern": "e",
+    "candidate": null
+   },
+   {
+    "number": "INC0010162",
+    "ci": "",
+    "day": 47,
+    "date": "2026-11-06",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010163",
+    "ci": "CRM Application",
+    "day": 47,
+    "date": "2026-11-06",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010164",
+    "ci": "core-sw-01",
+    "day": 48,
+    "date": "2026-11-07",
+    "pattern": "noise",
+    "candidate": "C5"
+   },
+   {
+    "number": "INC0010165",
+    "ci": "vpn-gw-01",
+    "day": 48,
+    "date": "2026-11-07",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010166",
+    "ci": "db-prod-01",
+    "day": 49,
+    "date": "2026-11-08",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010167",
+    "ci": "vpn-gw-02",
+    "day": 49,
+    "date": "2026-11-08",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010168",
+    "ci": "mail-01",
+    "day": 50,
+    "date": "2026-11-09",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010169",
+    "ci": "mail-01",
+    "day": 50,
+    "date": "2026-11-09",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010170",
+    "ci": "vpn-gw-01",
+    "day": 50,
+    "date": "2026-11-09",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010171",
+    "ci": "",
+    "day": 50,
+    "date": "2026-11-09",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010172",
+    "ci": "mail-01",
+    "day": 50,
+    "date": "2026-11-09",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010173",
+    "ci": "crmdb",
+    "day": 50,
+    "date": "2026-11-09",
+    "pattern": "noise",
+    "candidate": "C6"
+   },
+   {
+    "number": "INC0010174",
+    "ci": "db-prod-01",
+    "day": 50,
+    "date": "2026-11-09",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010175",
+    "ci": "",
+    "day": 50,
+    "date": "2026-11-09",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010176",
+    "ci": "vpn-gw-01",
+    "day": 51,
+    "date": "2026-11-10",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010177",
+    "ci": "",
+    "day": 51,
+    "date": "2026-11-10",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010178",
+    "ci": "vpn-gw-01",
+    "day": 52,
+    "date": "2026-11-11",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010179",
+    "ci": "HR Portal",
+    "day": 52,
+    "date": "2026-11-11",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010180",
+    "ci": "",
+    "day": 53,
+    "date": "2026-11-12",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010181",
+    "ci": "file-01",
+    "day": 53,
+    "date": "2026-11-12",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010182",
+    "ci": "web-01",
+    "day": 54,
+    "date": "2026-11-13",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010183",
+    "ci": "db-prod-01",
+    "day": 54,
+    "date": "2026-11-13",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010184",
+    "ci": "vpn-gw-01",
+    "day": 54,
+    "date": "2026-11-13",
+    "pattern": "c",
+    "candidate": "C3"
+   },
+   {
+    "number": "INC0010185",
+    "ci": "mail-01",
+    "day": 54,
+    "date": "2026-11-13",
+    "pattern": "noise",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010186",
+    "ci": "",
+    "day": 55,
+    "date": "2026-11-14",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010187",
+    "ci": "db-prod-01",
+    "day": 55,
+    "date": "2026-11-14",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010188",
+    "ci": "core-sw-01",
+    "day": 56,
+    "date": "2026-11-15",
+    "pattern": "noise",
+    "candidate": "C5"
+   },
+   {
+    "number": "INC0010189",
+    "ci": "core-sw-01",
+    "day": 56,
+    "date": "2026-11-15",
+    "pattern": "noise",
+    "candidate": "C5"
+   },
+   {
+    "number": "INC0010190",
+    "ci": "",
+    "day": 56,
+    "date": "2026-11-15",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010191",
+    "ci": "",
+    "day": 56,
+    "date": "2026-11-15",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010192",
+    "ci": "mail-01",
+    "day": 57,
+    "date": "2026-11-16",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010193",
+    "ci": "",
+    "day": 57,
+    "date": "2026-11-16",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010194",
+    "ci": "mail-01",
+    "day": 57,
+    "date": "2026-11-16",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010195",
+    "ci": "mail-01",
+    "day": 57,
+    "date": "2026-11-16",
+    "pattern": "b",
+    "candidate": "C1"
+   },
+   {
+    "number": "INC0010196",
+    "ci": "file-01",
+    "day": 57,
+    "date": "2026-11-16",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010197",
+    "ci": "vpn-gw-02",
+    "day": 58,
+    "date": "2026-11-17",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010198",
+    "ci": "db-prod-01",
+    "day": 58,
+    "date": "2026-11-17",
+    "pattern": "a",
+    "candidate": "C2"
+   },
+   {
+    "number": "INC0010199",
+    "ci": "",
+    "day": 58,
+    "date": "2026-11-17",
+    "pattern": "noise",
+    "candidate": null
+   },
+   {
+    "number": "INC0010200",
+    "ci": "CRM Application",
+    "day": 59,
+    "date": "2026-11-18",
+    "pattern": "noise",
+    "candidate": null
+   }
+  ],
+  "answer_key": {
+   "a": {
+    "title": "Recurring disk-space / slow-query incidents on db-prod-01",
+    "ci": "db-prod-01",
+    "expect_problem": true
+   },
+   "b": {
+    "title": "Email authentication failures every Monday after the weekly certificate job",
+    "ci": "mail-01",
+    "expect_problem": true
+   },
+   "c": {
+    "title": "VPN drops for users on vpn-gw-01 (firmware 7.2.1)",
+    "ci": "vpn-gw-01",
+    "expect_problem": true
+   },
+   "d": {
+    "title": "Payroll application timeouts on the last business day of the month",
+    "ci": "payroll-app-01",
+    "expect_problem": true
+   },
+   "e": {
+    "title": "Red herring: SharePoint burst with unrelated causes",
+    "ci": "sp-web-01",
+    "expect_problem": false
+   }
+  }
+ }
+}

@@ -93,6 +93,24 @@ Each agent can also be run on its own; the useful extra options:
 The run context (`runs/<run_id>.json`) holds each step's results and every gate decision (who, when,
 what changed); each decision is also written as a work note on the record. `runs/` is gitignored.
 
+## Agent Process view (classroom demo)
+
+A replay of a finished run on a process map: the steps and the four gates, a token moving along each
+decision's arrow, the event's records and reason, one case followed from its incidents to closure, the
+details of every step and gate, and a detection time-lapse (CI × day grid with threshold and window
+controls and an answer-key toggle).
+```
+.venv/bin/python trace_export.py --run-id <id> --sample      # ui/traces/<id>.json (+ sample.js), from runs/ and reports/
+.venv/bin/python trace_export.py --check <id>                 # validate; counts must equal reports/<id>.json
+.venv/bin/python -m http.server 8000 --bind 127.0.0.1 -d ui   # then open http://127.0.0.1:8000/agent_process.html
+```
+The page also opens straight from disk (`ui/agent_process.html`) with the bundled sample trace. It reads
+local files only: no PDI call, no credential. The exporter rebuilds the 60-day incident history from the
+run's seed and accepts it only if it reproduces every answer-key incident number. The run file records when
+each gate decision was made but not when the agents ran, so those steps are placed just before the decision
+they led to and marked "estimated". Keys: → and ← step, Space plays. Deep links for a demo:
+`#at=30`, `#case=C2`, `#node=gate4`, `#tl`, `#play&speed=2`.
+
 ## Resetting
 
 Everything the project creates is tagged: `correlation_id = PMSYNTH-<run_id>` on incidents, problems,
@@ -169,4 +187,5 @@ with `-`, because it is written into the server script. Reinstall (`--remove`, t
 `sn_client.py` (REST client: retries, rate limit, dry run, hibernation detection) · `config.py` (tag,
 run context, thresholds, choice lookup) · `llm.py` (one wrapper, any provider) · `verify_instance.py` ·
 `setup_integration_user.py` · `state_api.py` · the six agents · `orchestrator.py` · `reset.py` ·
+`trace_export.py` and `ui/` (the Agent Process view) ·
 `tests/` (offline unit tests: `python -m unittest discover tests`) · `reports/` (generated reports).
